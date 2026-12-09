@@ -1,7 +1,9 @@
 import { computed, reactive, watch } from "vue";
-import { api, type AppInfo, type AzureKind, type AzureResources, type Connection, type Relations, type TableSummary } from "./api.ts";
+import { api, type AppInfo, type AzureKind, type AzureResources, type Connection, type Project, type Relations, type TableSummary } from "./api.ts";
 
-export type TabKind = "query" | "table" | "relations" | "azure-table" | "azure-container" | "azure-queue";
+export type TabKind = "query" | "table" | "relations" | "azure-table" | "azure-container" | "azure-queue" | "project" | "report";
+
+export type ProjectSection = "overview" | "model" | "conversations" | "reports";
 
 export interface Tab {
   id: string;
@@ -18,6 +20,14 @@ export interface Tab {
   /** Table tabs: which view is open. */
   view?: "data" | "structure" | "ddl";
   savedQueryId?: string;
+  /** Project and report tabs have no connection ("" in connectionId). */
+  projectId?: string;
+  reportId?: string;
+  section?: ProjectSection;
+  /** Project tabs: the open conversation. */
+  sessionId?: string;
+  /** Project tabs: a model version to show next to the editor. */
+  focusVersion?: number;
 }
 
 export interface Toast {
@@ -38,6 +48,7 @@ interface Persisted {
   aiWidth: number;
   sidebarWidth: number;
   expanded: string[];
+  sidebarMode: "connections" | "projects";
 }
 
 function load(): Partial<Persisted> {
@@ -60,6 +71,10 @@ export const state = reactive({
   aiOpen: saved.aiOpen ?? true,
   aiWidth: saved.aiWidth ?? 400,
   sidebarWidth: saved.sidebarWidth ?? 260,
+  sidebarMode: (saved.sidebarMode ?? "connections") as "connections" | "projects",
+  projects: [] as Project[],
+  projectsLoaded: false,
+  projectDialog: null as null | { mode: "create" } | { mode: "edit"; project: Project },
   /** Tree nodes that are open: "c:<id>" and "d:<id>:<db>". */
   expanded: new Set(saved.expanded ?? []),
   databases: {} as Record<string, string[] | { error: string }>,
@@ -93,6 +108,7 @@ watch(
     aiWidth: state.aiWidth,
     sidebarWidth: state.sidebarWidth,
     expanded: [...state.expanded],
+    sidebarMode: state.sidebarMode,
   }),
   (value) => localStorage.setItem(STORAGE_KEY, JSON.stringify(value)),
   { deep: true },
@@ -141,8 +157,23 @@ export async function loadConnections() {
   state.connections = await api.connections();
   state.connectionsLoaded = true;
   // Tabs of connections that are gone are closed.
-  state.tabs = state.tabs.filter((t) => state.connections.some((c) => c.id === t.connectionId));
+  state.tabs = state.tabs.filter((t) => isProjectTab(t) || state.connections.some((c) => c.id === t.connectionId));
   if (state.activeTabId && !state.tabs.some((t) => t.id === state.activeTabId)) state.activeTabId = state.tabs[0]?.id ?? null;
+}
+
+export function isProjectTab(tab: Tab) {
+  return tab.kind === "project" || tab.kind === "report";
+}
+
+export async function loadProjects() {
+  state.projects = await api.projects.list();
+  state.projectsLoaded = true;
+  state.tabs = state.tabs.filter((t) => !t.projectId || state.projects.some((p) => p.id === t.projectId));
+  if (state.activeTabId && !state.tabs.some((t) => t.id === state.activeTabId)) state.activeTabId = state.tabs[0]?.id ?? null;
+}
+
+export function projectById(id: string | null | undefined) {
+  return state.projects.find((p) => p.id === id);
 }
 
 export async function loadAzure(connectionId: string, force = false) {
@@ -232,6 +263,27 @@ export function openTab(tab: Omit<Tab, "id">, options: { reuse?: boolean } = {})
   state.tabs.splice(index + 1, 0, created);
   state.activeTabId = created.id;
   return created;
+}
+
+export function openProjectTab(projectId: string, section: ProjectSection = "overview", extra: Partial<Tab> = {}) {
+  const project = projectById(projectId);
+  const existing = state.tabs.find((t) => t.kind === "project" && t.projectId === projectId);
+  if (existing) {
+    existing.section = section;
+    Object.assign(existing, extra);
+    state.activeTabId = existing.id;
+    return existing;
+  }
+  return openTab({ kind: "project", title: project?.name ?? "Project", connectionId: "", database: null, projectId, section, ...extra }, { reuse: false });
+}
+
+export function openReportTab(reportId: string, projectId: string, title: string) {
+  const existing = state.tabs.find((t) => t.kind === "report" && t.reportId === reportId);
+  if (existing) {
+    state.activeTabId = existing.id;
+    return existing;
+  }
+  return openTab({ kind: "report", title, connectionId: "", database: null, projectId, reportId }, { reuse: false });
 }
 
 export function openQueryTab(connectionId: string, database: string | null, sql = "", title?: string) {

@@ -1,0 +1,72 @@
+# Semantic model for the demo shop database (demo/mysql-init/01-shop.sql).
+version: 1
+name: Shop analytics
+description: An outdoor gear web shop. Orders are placed by customers and contain products.
+
+entities:
+  orders:
+    connection: shop
+    table: orders
+    description: One row per order. Revenue only counts orders that were not cancelled or refunded.
+    primary_key: id
+    dimensions:
+      - { name: status, column: status, type: string, description: "pending, paid, shipped, delivered, cancelled or refunded" }
+      - { name: placed_at, column: placed_at, type: time, description: When the customer placed the order }
+    measures:
+      - { name: order_count, sql: COUNT(*), description: All orders, any status }
+      - { name: revenue, sql: "SUM(CASE WHEN status NOT IN ('cancelled','refunded') THEN total END)", format: currency, description: Order value of orders that were not cancelled or refunded }
+      - { name: refunded_value, sql: "SUM(CASE WHEN status = 'refunded' THEN total END)", format: currency }
+    joins:
+      - { entity: customers, on: orders.customer_id = customers.id, type: many_to_one }
+      - { entity: order_items, on: order_items.order_id = orders.id, type: one_to_many }
+
+  order_items:
+    connection: shop
+    table: order_items
+    description: One row per product in an order, with the price paid.
+    dimensions:
+      - { name: quantity, column: quantity, type: number }
+    measures:
+      - { name: units_sold, sql: SUM(quantity) }
+      - { name: item_revenue, sql: SUM(quantity * unit_price), format: currency }
+    joins:
+      - { entity: products, on: order_items.product_id = products.id, type: many_to_one }
+
+  customers:
+    connection: shop
+    table: customers
+    description: People with an account. country is an ISO 3166 two-letter code.
+    primary_key: id
+    dimensions:
+      - { name: country, column: country, type: string }
+      - { name: signed_up_at, column: created_at, type: time }
+    measures:
+      - { name: customer_count, sql: COUNT(*) }
+
+  products:
+    connection: shop
+    table: products
+    primary_key: id
+    dimensions:
+      - { name: name, column: name, type: string }
+      - { name: sku, column: sku, type: string }
+    measures:
+      - { name: stock_units, sql: SUM(stock) }
+    joins:
+      - { entity: categories, on: products.category_id = categories.id, type: many_to_one }
+
+  categories:
+    connection: shop
+    table: categories
+    description: Product categories; parent_id makes a two-level tree (Outdoor > Tents).
+    primary_key: id
+    dimensions:
+      - { name: category, column: name, type: string }
+
+metrics:
+  - { name: average_order_value, sql: revenue / NULLIF(order_count, 0), format: currency, description: Revenue per order }
+  - { name: refund_rate, sql: "COUNT(CASE WHEN status = 'refunded' THEN 1 END) / COUNT(*)", format: percent }
+
+glossary:
+  - { term: active customer, definition: A customer with an order in the last 90 days }
+  - { term: net revenue, definition: "Same as revenue: cancelled and refunded orders are left out" }

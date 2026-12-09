@@ -63,7 +63,7 @@ const sessions = computed(() => store.state.sessions.slice(0, 20));
 </script>
 
 <template>
-  <aside class="ai" aria-label="AI assistant">
+  <aside class="ai kl-themed" aria-label="AI assistant">
     <div v-if="state.info && !state.info.aiConfigured" class="ai__setup">
       <div class="ai__head">
         <Icon name="sparkles" />
@@ -104,37 +104,7 @@ const sessions = computed(() => store.state.sessions.slice(0, 20));
   border-left: var(--border-width) solid var(--color-border);
 }
 .ai :deep(.kl-chat) {
-  flex: 1;
-  min-height: 0;
-  --kl-font: var(--font-ui);
-  --kl-font-mono: var(--font-mono);
-  --kl-text-size: 13px;
-  --kl-radius: var(--radius-lg);
-  --kl-radius-sm: var(--radius-md);
   --kl-content-width: 100%;
-  --kl-bg: var(--color-surface);
-  --kl-canvas: var(--color-canvas);
-  --kl-surface: var(--color-surface);
-  --kl-surface-muted: var(--color-surface-muted);
-  --kl-surface-hover: var(--color-surface-hover);
-  --kl-border: var(--color-border);
-  --kl-border-strong: var(--color-border-strong);
-  --kl-text: var(--color-text);
-  --kl-text-muted: var(--color-text-muted);
-  --kl-text-faint: var(--color-text-faint);
-  --kl-accent: var(--color-accent);
-  --kl-accent-hover: var(--color-accent-hover);
-  --kl-accent-soft: var(--color-accent-soft);
-  --kl-accent-text: var(--color-on-accent);
-  --kl-focus: var(--color-focus);
-  --kl-success: var(--color-success);
-  --kl-success-soft: var(--color-success-soft);
-  --kl-warning: var(--color-warning);
-  --kl-warning-soft: var(--color-warning-soft);
-  --kl-danger: var(--color-danger);
-  --kl-danger-soft: var(--color-danger-soft);
-  --kl-info: var(--color-info);
-  --kl-info-soft: var(--color-info-soft);
 }
 .ai__head {
   display: flex;

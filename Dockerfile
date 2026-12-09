@@ -19,6 +19,8 @@ ENV NODE_ENV=production \
 WORKDIR /app/server
 COPY --from=build /out/server /app/server
 COPY --from=build /out/web /app/web
+# Sample project files for the compose demo (scripts/seed-demo-project.ts).
+COPY demo/projects /app/demo/projects
 RUN mkdir -p /data && chown node:node /data
 USER node
 VOLUME /data

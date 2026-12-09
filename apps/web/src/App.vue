@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
 import AiPanel from "./components/AiPanel.vue";
 import AzureContainerTab from "./components/AzureContainerTab.vue";
 import AzureQueueTab from "./components/AzureQueueTab.vue";
@@ -11,6 +11,8 @@ import CreateTableDialog from "./components/CreateTableDialog.vue";
 import Icon from "./components/Icon.vue";
 import QueryTab from "./components/QueryTab.vue";
 import RelationsTab from "./components/RelationsTab.vue";
+import ProjectDialog from "./components/ProjectDialog.vue";
+import ProjectList from "./components/ProjectList.vue";
 import SchemaTree from "./components/SchemaTree.vue";
 import TableTab from "./components/TableTab.vue";
 import { api, setUnauthorizedHandler } from "./lib/api.ts";
@@ -24,10 +26,16 @@ import {
   dismissToast,
   errorText,
   loadConnections,
+  loadProjects,
+  projectById,
   openQueryTab,
   state,
   type Tab,
 } from "./lib/state.ts";
+
+// Projects and reports (with ECharts) load on first use, keeping the first paint light.
+const ProjectTab = defineAsyncComponent(() => import("./components/ProjectTab.vue"));
+const ReportView = defineAsyncComponent(() => import("./components/ReportView.vue"));
 
 const booting = ref(true);
 const needsLogin = ref(false);
@@ -42,7 +50,7 @@ async function boot() {
   try {
     state.info = await api.info();
     needsLogin.value = state.info.authRequired && !state.info.authenticated;
-    if (!needsLogin.value) await loadConnections();
+    if (!needsLogin.value) await Promise.all([loadConnections(), loadProjects()]);
   } catch (e) {
     bootError.value = errorText(e);
   } finally {
@@ -83,7 +91,18 @@ const TAB_ICONS: Record<Tab["kind"], IconName> = {
   "azure-table": "table",
   "azure-container": "box",
   "azure-queue": "queue",
+  project: "project",
+  report: "chart",
 };
+
+function tabColor(tab: Tab) {
+  return (tab.projectId ? projectById(tab.projectId)?.color : connectionById(tab.connectionId)?.color) ?? "none";
+}
+
+function tabHint(tab: Tab) {
+  if (tab.projectId) return `Project ${projectById(tab.projectId)?.name ?? ""}`;
+  return `${connectionById(tab.connectionId)?.name ?? ""}${tab.database ? " / " + tab.database : ""}`;
+}
 
 function onKey(event: KeyboardEvent) {
   const mod = event.metaKey || event.ctrlKey;
@@ -122,6 +141,7 @@ function cycleTheme() {
 }
 
 const activeConnection = computed(() => connectionById(activeTab.value?.connectionId));
+const activeProject = computed(() => projectById(activeTab.value?.projectId));
 
 onMounted(() => {
   applyTheme();
@@ -155,7 +175,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
   </div>
 
   <div v-else class="app" :style="{ '--sidebar': `${state.sidebarWidth}px`, '--ai': state.aiOpen ? `${state.aiWidth}px` : '0px' }">
-    <header class="topbar" :data-color="activeConnection?.color ?? 'none'">
+    <header class="topbar" :data-color="activeConnection?.color ?? activeProject?.color ?? 'none'">
       <div class="brand">
         <img src="/favicon.svg" alt="" width="22" height="22" />
         <span>DBober</span>
@@ -170,6 +190,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
         <span v-if="activeConnection.readOnly" class="badge badge--warning"><Icon name="lock" :size="11" />&nbsp;read-only</span>
         <span v-if="activeConnection.color === 'red'" class="badge badge--danger">production</span>
       </div>
+      <div v-else-if="activeProject" class="topbar__conn">
+        <span class="tag-dot" />
+        <strong>{{ activeProject.name }}</strong>
+        <span class="faint">project · {{ activeProject.connections.map((c) => c.alias).join(", ") || "no connections" }}</span>
+      </div>
       <span class="toolbar__spacer" />
       <button class="btn btn--ghost btn--sm palette-btn" type="button" @click="state.paletteOpen = true">
         <Icon name="search" :size="14" /> Jump to… <kbd class="key">⌘K</kbd>
@@ -182,7 +207,20 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
     </header>
 
     <aside class="sidebar">
-      <SchemaTree />
+      <div class="sidebar__switch">
+        <div class="segmented" role="tablist" aria-label="Sidebar">
+          <button class="segmented__item" type="button" role="tab" :aria-selected="state.sidebarMode === 'connections'" @click="state.sidebarMode = 'connections'">
+            <Icon name="database" :size="13" /> Connections
+          </button>
+          <button class="segmented__item" type="button" role="tab" :aria-selected="state.sidebarMode === 'projects'" @click="state.sidebarMode = 'projects'">
+            <Icon name="project" :size="13" /> Projects
+          </button>
+        </div>
+      </div>
+      <div class="sidebar__body">
+        <SchemaTree v-if="state.sidebarMode === 'connections'" />
+        <ProjectList v-else />
+      </div>
     </aside>
     <div class="resizer resizer--sidebar" role="separator" aria-orientation="vertical" aria-label="Resize the sidebar" @pointerdown="startResize($event, 'sidebar')" />
 
@@ -193,12 +231,12 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
           :key="tab.id"
           class="tab"
           :class="{ 'tab--active': tab.id === state.activeTabId }"
-          :data-color="connectionById(tab.connectionId)?.color ?? 'none'"
+          :data-color="tabColor(tab)"
           role="tab"
           :aria-selected="tab.id === state.activeTabId"
           @mousedown.middle.prevent="closeTab(tab.id)"
         >
-          <button class="tab__main" type="button" :title="`${connectionById(tab.connectionId)?.name ?? ''}${tab.database ? ' / ' + tab.database : ''}`" @click="state.activeTabId = tab.id">
+          <button class="tab__main" type="button" :title="tabHint(tab)" @click="state.activeTabId = tab.id">
             <span class="tab__stripe" />
             <Icon :name="TAB_ICONS[tab.kind]" :size="14" />
             <span class="tab__title">{{ tab.title }}</span>
@@ -217,6 +255,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
             <AzureTableTab v-else-if="tab.kind === 'azure-table'" :tab="tab" />
             <AzureContainerTab v-else-if="tab.kind === 'azure-container'" :tab="tab" />
             <AzureQueueTab v-else-if="tab.kind === 'azure-queue'" :tab="tab" />
+            <ProjectTab v-else-if="tab.kind === 'project'" :tab="tab" />
+            <ReportView v-else-if="tab.kind === 'report' && tab.reportId" :report-id="tab.reportId" :tab-id="tab.id" />
           </div>
         </template>
         <div v-if="state.tabs.length === 0" class="empty welcome">
@@ -253,6 +293,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
     />
     <CreateTableDialog v-if="state.createTableDialog" v-bind="state.createTableDialog" @close="state.createTableDialog = null" />
     <CreateAzureDialog v-if="state.createAzureDialog" v-bind="state.createAzureDialog" @close="state.createAzureDialog = null" />
+    <ProjectDialog
+      v-if="state.projectDialog"
+      :project="state.projectDialog.mode === 'edit' ? state.projectDialog.project : undefined"
+      @close="state.projectDialog = null"
+    />
     <CommandPalette v-if="state.paletteOpen" @close="state.paletteOpen = false" />
 
     <div class="toasts" aria-live="polite">
@@ -316,9 +361,26 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
   color: var(--color-text-muted);
 }
 .sidebar {
+  display: flex;
+  flex-direction: column;
   min-height: 0;
   border-right: var(--border-width) solid var(--color-border);
   overflow: hidden;
+  background: var(--color-surface-muted);
+}
+.sidebar__switch {
+  padding: var(--space-2) var(--space-2) 0;
+}
+.sidebar__switch .segmented {
+  display: flex;
+}
+.sidebar__switch .segmented__item {
+  flex: 1;
+  justify-content: center;
+}
+.sidebar__body {
+  flex: 1;
+  min-height: 0;
 }
 .resizer {
   cursor: col-resize;

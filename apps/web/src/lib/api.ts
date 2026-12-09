@@ -8,6 +8,16 @@ import type {
   Connection,
   ConnectionInput,
   ConnectionTestResult,
+  ConversationMeta,
+  ModelProblem,
+  ModelVersion,
+  ModelVersionSummary,
+  Project,
+  ProjectInput,
+  Report,
+  ReportSpec,
+  ReportVersionSummary,
+  WidgetData,
   EntitiesPage,
   EntityChange,
   EntityQuery,
@@ -139,6 +149,35 @@ export const api = {
       request<QueueMessage>("POST", `${az(id)}/queues/${enc(queue)}/messages`, m),
     dequeue: (id: string, queue: string, count = 1) => request<QueueMessage[]>("POST", `${az(id)}/queues/${enc(queue)}/dequeue`, { count }),
     clear: (id: string, queue: string) => request<void>("DELETE", `${az(id)}/queues/${enc(queue)}/messages`),
+  },
+
+  projects: {
+    list: () => request<Project[]>("GET", "/projects"),
+    get: (id: string) => request<Project>("GET", `/projects/${enc(id)}`),
+    create: (input: ProjectInput) => request<Project>("POST", "/projects", input),
+    update: (id: string, input: ProjectInput) => request<Project>("PUT", `/projects/${enc(id)}`, input),
+    remove: (id: string) => request<void>("DELETE", `/projects/${enc(id)}`),
+
+    model: (id: string, version?: number) => request<ModelVersion | null>("GET", `/projects/${enc(id)}/model${version ? `?version=${version}` : ""}`),
+    modelVersions: (id: string) => request<ModelVersionSummary[]>("GET", `/projects/${enc(id)}/model/versions`),
+    saveModel: (id: string, yaml: string, message: string) => request<ModelVersion>("POST", `/projects/${enc(id)}/model`, { yaml, message }),
+    validateModel: (id: string, yaml: string, live = true) => request<{ problems: ModelProblem[] }>("POST", `/projects/${enc(id)}/model/validate`, { yaml, live }),
+    draftModel: (id: string) => request<{ yaml: string }>("POST", `/projects/${enc(id)}/model/draft`),
+    conversations: (id: string) => request<ConversationMeta[]>("GET", `/projects/${enc(id)}/conversations`),
+    query: (id: string, q: { connection: string; database?: string; sql: string }) => request<WidgetData>("POST", `/projects/${enc(id)}/query`, q),
+
+    reports: (id: string) => request<Report[]>("GET", `/projects/${enc(id)}/reports`),
+    createReport: (id: string, spec: ReportSpec) => request<Report>("POST", `/projects/${enc(id)}/reports`, { spec }),
+  },
+
+  reports: {
+    get: (id: string) => request<{ report: Report; project: Project }>("GET", `/reports/${enc(id)}`),
+    update: (id: string, spec: ReportSpec, message: string) => request<Report>("PUT", `/reports/${enc(id)}`, { spec, message }),
+    remove: (id: string) => request<void>("DELETE", `/reports/${enc(id)}`),
+    versions: (id: string) => request<ReportVersionSummary[]>("GET", `/reports/${enc(id)}/versions`),
+    version: (id: string, version: number) => request<ReportSpec>("GET", `/reports/${enc(id)}/versions/${version}`),
+    data: (id: string, widgetId: string, params: Record<string, string>, spec?: ReportSpec) =>
+      request<WidgetData>("POST", `/reports/${enc(id)}/data`, { widgetId, params, spec }),
   },
 
   savedQueries: () => request<SavedQuery[]>("GET", "/saved-queries"),
