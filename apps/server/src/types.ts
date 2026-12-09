@@ -95,6 +95,8 @@ export interface ResultField {
   name: string;
   type: string;
   table?: string;
+  /** Set for table data: whether the column accepts NULL. */
+  nullable?: boolean;
 }
 
 export interface ResultSet {

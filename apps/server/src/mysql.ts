@@ -418,7 +418,10 @@ export class MySqlService {
       const [countRows] = await c.query<mysql.RowDataPacket[]>({ sql: `SELECT COUNT(*) AS n FROM ${from}${whereSql}`, values: params });
       const primaryKey = columns.filter((col) => col.key === "PRI").map((col) => col.name);
       return {
-        fields: (fields as FieldPacket[]).map(toField),
+        fields: (fields as FieldPacket[]).map((f) => {
+          const column = columns.find((col) => col.name === f.name);
+          return { ...toField(f), nullable: column ? column.nullable : true };
+        }),
         rows: (rows as unknown[][]).map((r) => r.map(toJsonValue)),
         total: countRows[0] ? Number(countRows[0].n) : null,
         primaryKey,

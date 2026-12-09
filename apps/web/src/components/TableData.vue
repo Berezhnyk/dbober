@@ -291,6 +291,7 @@ const pageEnd = computed(() => offset.value + loadedCount.value);
   color: var(--color-warning);
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
+  white-space: nowrap;
 }
 .filters {
   display: flex;

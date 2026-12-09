@@ -97,6 +97,7 @@ describe("MySQL", { skip: match ? false : "set DBOBER_TEST_MYSQL=user:pass@host:
     let page = await db.rows(rw.id, "dbober_test", table, { orderBy: "id" });
     assert.equal(page.total, 2);
     assert.deepEqual(page.fields.map((f) => f.name), ["id", "n", "label"]);
+    assert.deepEqual(page.fields.map((f) => f.nullable), [false, true, true]);
     await db.applyRowChanges(rw.id, "dbober_test", table, [
       { kind: "update", key: { id: 1 }, values: { label: null } },
       { kind: "delete", key: { id: 2 } },

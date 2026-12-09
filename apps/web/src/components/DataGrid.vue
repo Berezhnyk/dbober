@@ -7,7 +7,9 @@ import Icon from "./Icon.vue";
 /**
  * A windowed grid for query results and table data. Only the rows in view are rendered, so
  * thousands of rows stay smooth. With `editable`, double-click or Enter edits a cell; edits are
- * reported to the parent, which keeps them until they are saved.
+ * reported to the parent, which keeps them until they are saved. A cell in a column that accepts
+ * NULL (fields[].nullable is not false) can be set to NULL from the editor, the cell menu, or
+ * with Delete.
  */
 const props = withDefaults(
   defineProps<{
@@ -40,6 +42,25 @@ const height = ref(400);
 const active = ref<{ row: number; col: number } | null>(null);
 const editing = ref<{ row: number; col: number; value: string; isNull: boolean } | null>(null);
 const widths = ref<number[]>([]);
+const menu = ref<{ row: number; col: number; x: number; y: number } | null>(null);
+
+function nullable(col: number): boolean {
+  return props.fields[col]?.nullable !== false;
+}
+
+function canEdit(row: number): boolean {
+  return props.editable && props.rowState?.(row) !== "deleted";
+}
+
+/** Sets a cell to NULL, or explains why it can't be. */
+function setNull(row: number, col: number) {
+  if (!canEdit(row)) return;
+  if (!nullable(col)) {
+    toast(`${props.fields[col]?.name} is NOT NULL, so it can't be set to NULL.`, "danger");
+    return;
+  }
+  if (value(row, col) != null) emit("edit", row, col, null);
+}
 
 const total = computed(() => props.rows.length);
 const first = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW) - 10));
@@ -112,6 +133,18 @@ function startEdit(row: number, col: number) {
   });
 }
 
+function editToNull() {
+  const e = editing.value;
+  if (!e) return;
+  if (!nullable(e.col)) {
+    toast(`${props.fields[e.col]?.name} is NOT NULL, so it can't be set to NULL.`, "danger");
+    return;
+  }
+  e.isNull = true;
+  e.value = "";
+  commitEdit();
+}
+
 function commitEdit() {
   const e = editing.value;
   if (!e) return;
@@ -163,16 +196,35 @@ function onKey(event: KeyboardEvent) {
       return startEdit(a.row, a.col);
     case "Delete":
     case "Backspace":
-      if (props.editable && props.rowState?.(a.row) !== "deleted") {
+      if (canEdit(a.row)) {
         event.preventDefault();
-        emit("edit", a.row, a.col, null);
+        setNull(a.row, a.col);
       }
+      return;
+    case "Escape":
+      menu.value = null;
       return;
   }
   if ((event.metaKey || event.ctrlKey) && event.key === "c") {
     event.preventDefault();
     void copy(a.row, a.col);
   }
+}
+
+function openMenu(event: MouseEvent, row: number, col: number) {
+  event.preventDefault();
+  focusCell(row, col);
+  menu.value = { row, col, x: Math.min(event.clientX, window.innerWidth - 200), y: Math.min(event.clientY, window.innerHeight - 110) };
+}
+
+function menuAction(action: "edit" | "null" | "copy") {
+  const m = menu.value;
+  menu.value = null;
+  if (!m) return;
+  if (action === "edit") startEdit(m.row, m.col);
+  else if (action === "null") setNull(m.row, m.col);
+  else void copy(m.row, m.col);
+  if (action !== "edit") viewport.value?.focus();
 }
 
 async function copy(row: number, col: number) {
@@ -225,12 +277,12 @@ const contentWidth = computed(() => 44 + widths.value.reduce((a, b) => a + b, 0)
       <div class="grid__header" role="row" :style="{ gridTemplateColumns: template, width: `${contentWidth}px` }">
         <div class="grid__corner" role="columnheader"><span class="sr-only">Row</span></div>
         <div v-for="(f, c) in fields" :key="c" class="grid__th" role="columnheader" :aria-sort="sort?.column === f.name ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined">
-          <button v-if="sortable" class="grid__sort" type="button" :title="`${f.name} (${f.type})`" @click="emit('sort', f.name)">
+          <button v-if="sortable" class="grid__sort" type="button" :title="`${f.name} (${f.type}${f.nullable === false ? ', NOT NULL' : ''})`" @click="emit('sort', f.name)">
             <Icon v-if="keyColumns.includes(f.name)" name="key" :size="12" class="grid__key" label="Primary key" />
             <span class="grid__th-name">{{ f.name }}</span>
             <Icon v-if="sort?.column === f.name" :name="sort.dir === 'asc' ? 'chevronDown' : 'chevronRight'" :size="12" :class="{ 'grid__sort-up': sort.dir === 'asc' }" />
           </button>
-          <span v-else class="grid__sort" :title="`${f.name} (${f.type})`">
+          <span v-else class="grid__sort" :title="`${f.name} (${f.type}${f.nullable === false ? ', NOT NULL' : ''})`">
             <span class="grid__th-name">{{ f.name }}</span>
           </span>
           <span class="grid__resize" @pointerdown="startResize($event, c)" />
@@ -263,21 +315,34 @@ const contentWidth = computed(() => 44 + widths.value.reduce((a, b) => a + b, 0)
               'grid__cell--edited': `${r.index}:${c}` in edits,
               'grid__cell--active': active?.row === r.index && active?.col === c,
             }"
-            @mousedown="focusCell(r.index, c)"
+            @mousedown.left="focusCell(r.index, c)"
             @dblclick="startEdit(r.index, c)"
+            @contextmenu="openMenu($event, r.index, c)"
           >
             <template v-if="editing && editing.row === r.index && editing.col === c">
-              <input
-                v-model="editing.value"
-                class="grid__editor"
-                :placeholder="editing.isNull ? 'NULL' : ''"
-                @input="editing.isNull = false"
-                @keydown.enter.prevent="commitEdit"
-                @keydown.esc.prevent="cancelEdit"
-                @keydown.tab.prevent="commitEdit"
-                @keydown.ctrl.delete.prevent="editing.isNull = true; editing.value = ''"
-                @blur="commitEdit"
-              />
+              <div class="grid__editbox">
+                <input
+                  v-model="editing.value"
+                  class="grid__editor"
+                  :placeholder="editing.isNull ? 'NULL' : ''"
+                  :aria-label="`Edit ${fields[c]?.name}`"
+                  @input="editing.isNull = false"
+                  @keydown.enter.prevent="commitEdit"
+                  @keydown.esc.prevent="cancelEdit"
+                  @keydown.tab.prevent="commitEdit"
+                  @keydown.ctrl.delete.prevent="editToNull"
+                  @keydown.meta.backspace.prevent="editToNull"
+                  @keydown.ctrl.backspace.prevent="editToNull"
+                  @blur="commitEdit"
+                />
+                <button
+                  v-if="nullable(c)"
+                  type="button"
+                  class="grid__nullbtn"
+                  title="Set to NULL (Ctrl+Backspace)"
+                  @mousedown.prevent="editToNull"
+                >NULL</button>
+              </div>
             </template>
             <template v-else>{{ display(value(r.index, c)) }}</template>
           </div>
@@ -285,6 +350,21 @@ const contentWidth = computed(() => 44 + widths.value.reduce((a, b) => a + b, 0)
       </div>
       <div v-if="total === 0" class="grid__empty faint">No rows</div>
     </div>
+    <Teleport to="body">
+      <div v-if="menu" class="grid__menu-backdrop" @mousedown="menu = null" @contextmenu.prevent="menu = null" />
+      <div v-if="menu" class="grid__menu" role="menu" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }">
+        <button v-if="canEdit(menu.row)" type="button" role="menuitem" @click="menuAction('edit')">Edit<kbd>Enter</kbd></button>
+        <button
+          v-if="canEdit(menu.row)"
+          type="button"
+          role="menuitem"
+          :disabled="!nullable(menu.col) || value(menu.row, menu.col) == null"
+          :title="nullable(menu.col) ? '' : `${fields[menu.col]?.name} is NOT NULL`"
+          @click="menuAction('null')"
+        >Set to NULL<kbd>Del</kbd></button>
+        <button type="button" role="menuitem" @click="menuAction('copy')">Copy value<kbd>Ctrl+C</kbd></button>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -445,6 +525,74 @@ button.grid__sort:hover {
   color: var(--color-text);
   font: inherit;
   outline: none;
+}
+.grid__editbox {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.grid__editbox .grid__editor {
+  flex: 1;
+  min-width: 0;
+}
+.grid__nullbtn {
+  flex: none;
+  height: 20px;
+  margin-top: 1px;
+  padding: 0 4px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 2px;
+  background: var(--color-surface-muted);
+  color: var(--color-null);
+  font: italic 600 10px/1 var(--font-mono);
+  cursor: pointer;
+}
+.grid__nullbtn:hover {
+  border-color: var(--color-accent);
+  color: var(--color-text);
+}
+.grid__menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+}
+.grid__menu {
+  position: fixed;
+  z-index: 51;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  padding: 4px;
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md);
+  font-size: var(--text-sm);
+}
+.grid__menu button {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.grid__menu button:hover:not(:disabled) {
+  background: var(--color-surface-muted);
+}
+.grid__menu button:disabled {
+  color: var(--color-text-faint);
+  cursor: default;
+}
+.grid__menu kbd {
+  color: var(--color-text-faint);
+  font: inherit;
+  font-size: 11px;
 }
 .grid__empty {
   padding: var(--space-4);
