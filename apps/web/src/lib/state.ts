@@ -1,9 +1,9 @@
 import { computed, reactive, watch } from "vue";
-import { api, type AppInfo, type AzureKind, type AzureResources, type Connection, type Project, type Relations, type TableSummary } from "./api.ts";
+import { api, type AppInfo, type AzureKind, type AzureResources, type Connection, type KnowledgeInput, type Project, type Relations, type TableSummary } from "./api.ts";
 
 export type TabKind = "query" | "table" | "relations" | "azure-table" | "azure-container" | "azure-queue" | "project" | "report";
 
-export type ProjectSection = "overview" | "model" | "conversations" | "reports";
+export type ProjectSection = "overview" | "model" | "conversations" | "reports" | "knowledge";
 
 export interface Tab {
   id: string;
@@ -28,6 +28,12 @@ export interface Tab {
   sessionId?: string;
   /** Project tabs: a model version to show next to the editor. */
   focusVersion?: number;
+  /** Project tabs: the model as YAML or as the concept graph. */
+  modelMode?: "yaml" | "concepts";
+  /** Project tabs: the knowledge item open in the side panel ("new" for a new one). */
+  knowledgeId?: string;
+  /** Project tabs: fields for a new knowledge item (e.g. a query from a conversation). */
+  knowledgePrefill?: Partial<KnowledgeInput>;
 }
 
 export interface Toast {

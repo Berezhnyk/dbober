@@ -2,7 +2,8 @@ import { aggregate, describeAzureQuery, fillODataParams, neededProperties } from
 import type { AzureStorageService } from "./azure.ts";
 import { DbError, type MySqlService } from "./mysql.ts";
 import { fillParams, normalizeSpec, type SpecConnection } from "./reports.ts";
-import { checkAgainstSchema, draftModel, parseModel, type AzureTableSample, type SemanticModel } from "./semantic.ts";
+import { draftConcepts, enumValues } from "./ontology.ts";
+import { checkAgainstSchema, draftModel, parseModel, splitTable, type AzureTableSample, type SemanticModel } from "./semantic.ts";
 import { isReadOnly, splitStatements } from "./sql.ts";
 import type { Store } from "./store.ts";
 import type { ConnectionKind, ModelProblem, ModelVersion, Project, ProjectConnection, ProjectInput, ReportQuery, ReportSpec, WidgetData } from "./types.ts";
@@ -18,6 +19,9 @@ export class ProjectService {
   private readonly maxRows: number;
   private readonly timeoutMs: number;
   readonly azureScanLimit: number;
+  /** Called after a model version is saved, e.g. to re-index knowledge with new synonyms. */
+  onModelSaved?: (project: Project) => void;
+  private readonly modelCache = new Map<string, { version: number; model: SemanticModel | null }>();
 
   constructor(store: Store, db: MySqlService, azure: AzureStorageService, options: { maxRows: number; queryTimeoutMs: number; azureScanLimit?: number }) {
     this.store = store;
@@ -167,7 +171,44 @@ export class ProjectService {
 
   async saveModel(project: Project, yaml: string, message: string): Promise<ModelVersion> {
     const { problems } = await this.validate(project, yaml);
-    return this.store.addModelVersion(project.id, yaml, message.trim(), problems);
+    const saved = this.store.addModelVersion(project.id, yaml, message.trim(), problems);
+    this.onModelSaved?.(project);
+    return saved;
+  }
+
+  /** The latest valid model, parsed (cached per version). */
+  latestModel(project: Project): SemanticModel | null {
+    const v = this.store.getModelVersion(project.id, undefined, true);
+    if (!v) return null;
+    const cached = this.modelCache.get(project.id);
+    if (cached?.version === v.version) return cached.model;
+    const model = parseModel(v.yaml, this.specConnections(project)).model;
+    this.modelCache.set(project.id, { version: v.version, model });
+    return model;
+  }
+
+  /** Adds a concept for every entity no concept covers yet, keeping the rest of the YAML. */
+  async draftConcepts(project: Project, yaml: string): Promise<string> {
+    const { model, problems } = parseModel(yaml, this.specConnections(project));
+    if (!model) throw new DbError(`Fix the model first: ${problems.find((p) => p.severity === "error")?.message ?? "it could not be read"}`, { status: 400 });
+    if (!Object.keys(model.entities).length) throw new DbError("Add entities to the model first; concepts are drafted from them.", { status: 400 });
+    const schemas = new Map<string, Awaited<ReturnType<MySqlService["relations"]>>>();
+    for (const entity of Object.values(model.entities)) {
+      if (entity.source !== "sql") continue;
+      const pc = project.connections.find((c) => c.alias === entity.connection);
+      const { database } = splitTable(entity.table, pc?.database ?? null);
+      const key = `${pc?.connectionId}:${database}`;
+      if (!pc || !database || schemas.has(key)) continue;
+      try {
+        schemas.set(key, await this.db.relations(pc.connectionId, database));
+      } catch {
+        /* values are a bonus; draft without them */
+      }
+    }
+    return draftConcepts(yaml, model.entities, model.concepts, (name, column) => {
+      const e = model.entities[name]!;
+      return enumValues([...schemas.values()], splitTable(e.table, null).table, column);
+    });
   }
 
   /** Properties seen in the first entities of an Azure table, or null when there is no such table. */

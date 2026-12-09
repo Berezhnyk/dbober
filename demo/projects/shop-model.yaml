@@ -70,3 +70,52 @@ metrics:
 glossary:
   - { term: active customer, definition: A customer with an order in the last 90 days }
   - { term: net revenue, definition: "Same as revenue: cancelled and refunded orders are left out" }
+
+# The ontology: business concepts, where they live, how they relate, and what coded values mean.
+# The Concepts view of the model editor draws and edits this section.
+concepts:
+  Customer:
+    label: Customer
+    description: A person with an account who can place orders.
+    synonyms: [client, buyer, shopper]
+    represented_by: [{ entity: customers, key: id }]
+    attributes:
+      country: { entity: customers, dimension: country, description: ISO 3166 two-letter code }
+      signed_up_at: { entity: customers, dimension: signed_up_at }
+  Order:
+    label: Order
+    description: A purchase by one customer, with one or more products.
+    synonyms: [purchase, sale]
+    represented_by: [{ entity: orders, key: id }]
+    attributes:
+      status: { entity: orders, dimension: status }
+      placed_at: { entity: orders, dimension: placed_at }
+    relations:
+      - { name: placed_by, concept: Customer, cardinality: many_to_one, via: orders.customer_id = customers.id }
+      - { name: contains, concept: Product, cardinality: many_to_many, via: order_items }
+    values:
+      status:
+        pending: Placed, not paid yet
+        paid: Paid, waiting to ship
+        shipped: On its way
+        delivered: Received by the customer
+        cancelled: Cancelled before shipping; not revenue
+        refunded: Money returned; not revenue
+    units: { revenue: USD, refunded_value: USD }
+  Product:
+    label: Product
+    description: Something the shop sells. Each product belongs to one category.
+    synonyms: [item, article, sku]
+    represented_by: [{ entity: products, key: id }]
+    attributes:
+      name: { entity: products, dimension: name }
+      sku: { entity: products, dimension: sku }
+    relations:
+      - { name: in_category, concept: Category, cardinality: many_to_one, via: products.category_id = categories.id }
+  Category:
+    label: Category
+    description: A product group, two levels deep (Outdoor > Tents).
+    synonyms: [product group]
+    represented_by: [{ entity: categories, key: id }]
+    attributes:
+      category: { entity: categories, dimension: category }

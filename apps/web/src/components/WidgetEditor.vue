@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
-import { api, type Project, type ReportParam, type ReportQuery, type ReportWidget, type WidgetData } from "../lib/api.ts";
-import { connectionById, errorText } from "../lib/state.ts";
+import { computed, ref } from "vue";
+import { api, type KnowledgeItem, type Project, type ReportParam, type ReportWidget, type WidgetData } from "../lib/api.ts";
 import Icon from "./Icon.vue";
 import Modal from "./Modal.vue";
-import SqlEditor from "./SqlEditor.vue";
+import QueryForm from "./QueryForm.vue";
 
 /** Edits one report widget by hand. "Run" checks the query and offers its columns for the chart and KPI fields. */
 const props = defineProps<{ widget: ReportWidget; project: Project; params: ReportParam[]; isNew?: boolean }>();
@@ -13,8 +12,7 @@ const emit = defineEmits<{ close: []; save: [widget: ReportWidget] }>();
 const w = ref<Record<string, any>>(JSON.parse(JSON.stringify({ ...props.widget, query: props.widget.query ?? { connection: props.project.connections[0]?.alias ?? "", sql: "" } })));
 const yText = ref(Array.isArray(w.value.y) ? w.value.y.join(", ") : "");
 const preview = ref<WidgetData | null>(null);
-const previewError = ref<string | null>(null);
-const running = ref(false);
+const form = ref<InstanceType<typeof QueryForm>>();
 const error = ref<string | null>(null);
 
 const TYPES = [
@@ -33,84 +31,40 @@ const WIDTHS = [
   { value: 12, label: "Full width" },
 ];
 
-const paramList = computed(() => props.params.map((p) => "{" + "{" + p.name + "}" + "}").join(", "));
 const columns = computed(() => preview.value?.fields.map((f) => f.name) ?? []);
 const needsQuery = computed(() => w.value.type !== "text");
 
-/** Azure Storage connections take a table query (table, filter, group by, measures) instead of SQL. */
-const isAzure = computed(() => {
-  const pc = props.project.connections.find((c) => c.alias === w.value.query?.connection);
-  return connectionById(pc?.connectionId)?.kind === "azure-storage";
-});
-const AGGS = ["count", "count_distinct", "sum", "avg", "min", "max"];
-const BUCKETS = ["hour", "day", "week", "month", "year"];
-const groupText = ref(Array.isArray(w.value.query?.groupBy) ? w.value.query.groupBy.join(", ") : "");
-const selectText = ref(Array.isArray(w.value.query?.select) ? w.value.query.select.join(", ") : "");
-const measures = ref<{ name: string; agg: string; property: string }[]>(
-  (w.value.query?.measures ?? []).map((m: { name: string; agg: string; property?: string }) => ({ name: m.name, agg: m.agg, property: m.property ?? "" })),
-);
-const azureTables = ref<string[]>([]);
-const list = (text: string) => text.split(",").map((s) => s.trim()).filter(Boolean);
-const queryReady = computed(() => (isAzure.value ? Boolean(w.value.query?.table?.trim()) : Boolean(w.value.query?.sql?.trim())));
-const hasQuery = computed(() => needsQuery.value || queryReady.value);
+const queryReady = computed(() => Boolean(form.value?.ready));
+const hasQuery = computed(() => needsQuery.value || queryReady.value || Boolean(w.value.query?.sql || w.value.query?.table));
 
-async function loadAzureTables() {
-  const pc = props.project.connections.find((c) => c.alias === w.value.query?.connection);
-  if (!pc || !isAzure.value) return;
-  try {
-    const res = await api.azure.resources(pc.connectionId);
-    azureTables.value = Array.isArray(res.tables) ? res.tables : [];
-  } catch {
-    azureTables.value = [];
-  }
-}
-watch(isAzure, (azure) => azure && void loadAzureTables(), { immediate: true });
+// Verified queries and guidance from the project's knowledge.
+const knowledge = ref<KnowledgeItem[]>([]);
+void api.knowledge
+  .list(props.project.id, { status: "approved" })
+  .then((items) => (knowledge.value = items))
+  .catch(() => undefined);
+const verifiedQueries = computed(() => knowledge.value.filter((k) => k.kind === "query" && k.query));
+const guidance = computed(() => knowledge.value.filter((k) => k.kind === "rule" || k.kind === "definition" || k.kind === "caveat"));
+const basedOn = ref<string[]>([...(props.widget.basedOn ?? [])]);
 
-function addMeasure() {
-  measures.value.push({ name: measures.value.length ? `value_${measures.value.length + 1}` : "count", agg: "count", property: "" });
-}
-
-/** The query as it is saved: only the fields of its connection's kind. */
-function builtQuery(): Record<string, any> {
-  const q = w.value.query ?? {};
-  if (!isAzure.value) return { connection: q.connection, ...(q.database ? { database: q.database } : {}), sql: q.sql ?? "" };
-  const ms = measures.value.filter((m) => m.name.trim()).map((m) => ({ name: m.name.trim(), agg: m.agg, ...(m.property.trim() ? { property: m.property.trim() } : {}) }));
-  const out: Record<string, any> = { connection: q.connection, table: q.table?.trim() ?? "" };
-  if (q.filter?.trim()) out.filter = q.filter.trim();
-  if (list(groupText.value).length) out.groupBy = list(groupText.value);
-  if (ms.length) out.measures = ms;
-  if (!ms.length && list(selectText.value).length) out.select = list(selectText.value);
-  if (q.orderBy?.trim()) out.orderBy = q.orderBy.trim();
-  if (q.limit != null && q.limit !== "") out.limit = Number(q.limit);
-  return out;
-}
-
-async function run() {
-  if (!queryReady.value) return;
-  running.value = true;
-  previewError.value = null;
-  try {
-    preview.value = await api.projects.query(props.project.id, builtQuery() as ReportQuery, props.params);
-  } catch (e) {
-    previewError.value = errorText(e);
-    preview.value = null;
-  } finally {
-    running.value = false;
-  }
+function useVerified() {
+  const item = verifiedQueries.value.find((k) => k.id === w.value.verifiedQuery);
+  if (item?.query) form.value?.load(item.query);
 }
 
 function save() {
   const out: Record<string, any> = { ...w.value };
   if (out.type === "chart") out.y = yText.value.split(",").map((s) => s.trim()).filter(Boolean);
-  if (!hasQuery.value) delete out.query;
-  else out.query = builtQuery();
+  const built = form.value?.build();
+  const queryProblem = form.value?.problem() ?? null;
+  if (!form.value || (!needsQuery.value && queryProblem)) delete out.query;
+  else out.query = built;
+  out.basedOn = basedOn.value.filter((id) => guidance.value.some((k) => k.id === id));
+  if (!out.basedOn.length) delete out.basedOn;
+  if (!out.query) delete out.verifiedQuery;
   for (const k of Object.keys(out)) if (out[k] === "" || out[k] == null) delete out[k];
-  if (needsQuery.value && !queryReady.value) {
-    error.value = isAzure.value ? "Pick the table this widget reads." : "Write the query this widget shows.";
-    return;
-  }
-  if (isAzure.value && out.query?.groupBy?.length && !out.query.measures?.length) {
-    error.value = "Grouping needs at least one measure, such as count.";
+  if (needsQuery.value && queryProblem) {
+    error.value = queryProblem;
     return;
   }
   if (out.type === "chart" && (!out.x || !out.y.length)) {
@@ -124,7 +78,6 @@ function save() {
   emit("save", out as ReportWidget);
 }
 
-if (queryReady.value) void run();
 </script>
 
 <template>
@@ -157,71 +110,27 @@ if (queryReady.value) void run();
 
       <fieldset v-if="hasQuery || w.type === 'text'" class="query">
         <legend>Query{{ needsQuery ? "" : " (optional)" }}</legend>
-        <div class="row">
-          <label class="field">
-            <span>Connection</span>
-            <select v-model="w.query.connection" class="select select--sm">
-              <option v-for="c in project.connections" :key="c.alias" :value="c.alias">{{ c.alias }}</option>
+        <div v-if="verifiedQueries.length" class="row knowledge-row">
+          <label class="field grow">
+            <span><Icon name="verified" :size="12" /> Verified query <span class="faint">(checked by the team; used as is it shows a badge)</span></span>
+            <select v-model="w.verifiedQuery" class="select select--sm" @change="useVerified">
+              <option :value="undefined">None, write my own</option>
+              <option v-for="k in verifiedQueries" :key="k.id" :value="k.id">{{ k.title }}</option>
             </select>
           </label>
-          <label v-if="isAzure" class="field grow">
-            <span>Table</span>
-            <input v-model="w.query.table" class="input input--sm mono" list="widget-azure-tables" placeholder="Devices" />
-          </label>
-          <label v-else class="field">
-            <span>Database <span class="faint">(optional)</span></span>
-            <input v-model="w.query.database" class="input input--sm mono" :placeholder="project.connections.find((c) => c.alias === w.query.connection)?.database ?? ''" />
-          </label>
-          <span class="toolbar__spacer" />
-          <button class="btn btn--sm run" type="button" :disabled="running || !queryReady" @click="run">
-            <span v-if="running" class="spinner" /><Icon v-else name="play" :size="12" /> Run
-          </button>
         </div>
-        <div v-if="!isAzure" class="sql">
-          <SqlEditor v-model="w.query.sql" minimal @run="run" />
-        </div>
-        <template v-else>
-          <label class="field">
-            <span>Filter <span class="faint">(OData, optional; narrow by PartitionKey or Timestamp so less is read)</span></span>
-            <input v-model="w.query.filter" class="input input--sm mono" placeholder="PartitionKey eq 'eu' and Timestamp ge {{start}}" />
-          </label>
-          <div class="row wrap">
-            <label class="field grow">
-              <span>Group by <span class="faint">(e.g. Model, Timestamp:day)</span></span>
-              <input v-model="groupText" class="input input--sm mono" placeholder="Timestamp:day, Model" :title="`Comma separated. Add :${BUCKETS.join(', :')} to a time property to group by time.`" />
-            </label>
-            <label class="field narrow">
-              <span>Order by</span>
-              <input v-model="w.query.orderBy" class="input input--sm mono" placeholder="count desc" list="widget-columns" />
-            </label>
-            <label class="field tiny">
-              <span>Limit</span>
-              <input v-model.number="w.query.limit" class="input input--sm" type="number" min="1" />
-            </label>
-          </div>
-          <div class="measures">
-            <span class="measures__label">Measures <span class="faint">(none lists the entities themselves)</span></span>
-            <div v-for="(m, i) in measures" :key="i" class="row measure">
-              <input v-model="m.name" class="input input--sm mono" aria-label="Output column" placeholder="name" />
-              <select v-model="m.agg" class="select select--sm" aria-label="Aggregation">
-                <option v-for="a in AGGS" :key="a" :value="a">{{ a }}</option>
-              </select>
-              <input v-model="m.property" class="input input--sm mono grow" aria-label="Property" :placeholder="m.agg === 'count' ? 'every entity' : 'Property'" />
-              <button class="btn btn--sm btn--ghost btn--icon" type="button" aria-label="Remove measure" @click="measures.splice(i, 1)"><Icon name="x" :size="12" /></button>
-            </div>
-            <button class="btn btn--sm btn--ghost add" type="button" @click="addMeasure"><Icon name="plus" :size="12" /> Add measure</button>
-          </div>
-          <label v-if="!measures.length" class="field">
-            <span>Columns <span class="faint">(comma separated, optional)</span></span>
-            <input v-model="selectText" class="input input--sm mono" placeholder="PartitionKey, RowKey, Temperature" />
-          </label>
-        </template>
-        <small v-if="params.length" class="faint">Parameters: <span class="mono">{{ paramList }}</span>. The preview uses their defaults.</small>
-        <div v-if="previewError" class="notice notice--danger" role="alert"><Icon name="alert" /><pre>{{ previewError }}</pre></div>
-        <p v-else-if="preview" class="faint small">
-          {{ preview.rows.length }} row(s) in {{ preview.durationMs }} ms<template v-if="preview.scanned != null">, {{ preview.scanned.toLocaleString() }} entities read</template><template v-if="preview.partial">, <strong>stopped at the scan limit</strong> (narrow the filter)</template>. Columns: <span class="mono">{{ columns.join(", ") || "none" }}</span>
-        </p>
+        <QueryForm ref="form" :project="project" :params="params" :initial="w.query" @preview="(d) => (preview = d)" />
       </fieldset>
+
+      <label v-if="guidance.length" class="field">
+        <span>Based on <span class="faint">(rules, definitions and caveats this widget follows; readers see them under the report)</span></span>
+        <div class="based">
+          <label v-for="k in guidance" :key="k.id" class="check based__item">
+            <input v-model="basedOn" type="checkbox" :value="k.id" />
+            <span>{{ k.title }} <span class="faint">· {{ k.kind }}</span></span>
+          </label>
+        </div>
+      </label>
 
       <div v-if="w.type === 'kpi'" class="row wrap">
         <label class="field">
@@ -289,9 +198,6 @@ if (queryReady.value) void run();
         <input v-model.number="w.pageSize" class="input input--sm" type="number" min="5" max="500" placeholder="25" />
       </label>
 
-      <datalist id="widget-azure-tables">
-        <option v-for="t in azureTables" :key="t" :value="t" />
-      </datalist>
       <datalist id="widget-columns">
         <option v-for="c in columns" :key="c" :value="c" />
       </datalist>
@@ -379,5 +285,17 @@ if (queryReady.value) void run();
 }
 .check {
   height: var(--control-height-sm);
+}
+.based {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 0 var(--space-3);
+  max-height: 120px;
+  overflow-y: auto;
+}
+.based__item {
+  height: auto;
+  min-height: var(--control-height-sm);
+  align-items: center;
 }
 </style>

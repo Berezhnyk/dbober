@@ -28,17 +28,7 @@ export function normalizeSpec(input: unknown, connections?: (string | SpecConnec
   const title = str(spec.title);
   if (!title) errors.push("title is required.");
 
-  const params: ReportParam[] = [];
-  arr(spec.params).forEach((raw, i) => {
-    const p = obj(raw);
-    const name = str(p.name);
-    if (!name || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return errors.push(`params[${i}].name must be an identifier.`);
-    const type = (str(p.type) ?? "text") as ReportParam["type"];
-    if (!PARAM_TYPES.includes(type)) errors.push(`params[${i}].type must be one of ${PARAM_TYPES.join(", ")}.`);
-    const options = arr(p.options).map((o) => String(o));
-    if (type === "select" && !options.length) errors.push(`params[${i}] is a select and needs options.`);
-    params.push({ name, label: str(p.label), type, default: p.default == null ? undefined : String(p.default), ...(options.length ? { options } : {}) });
-  });
+  const params = parseParams(spec.params, errors);
   const paramNames = new Set(params.map((p) => p.name));
 
   const ids = new Set<string>();
@@ -53,7 +43,9 @@ export function normalizeSpec(input: unknown, connections?: (string | SpecConnec
     ids.add(id);
     const width = w.width == null ? undefined : Math.min(12, Math.max(2, Math.round(Number(w.width)) || 12));
     const query = w.query == null ? undefined : checkQuery(w.query, `${where}.query`, errors, conns, paramNames);
-    const base = { id, title: str(w.title), width, ...(query ? { query } : {}) };
+    const basedOn = strings(w.basedOn);
+    const verifiedQuery = str(w.verifiedQuery);
+    const base = { id, title: str(w.title), width, ...(query ? { query } : {}), ...(basedOn.length ? { basedOn } : {}), ...(verifiedQuery ? { verifiedQuery } : {}) };
     const format = str(w.format) as (typeof FORMATS)[number] | undefined;
     if (format && !FORMATS.includes(format)) errors.push(`${where}.format must be one of ${FORMATS.join(", ")}.`);
 
@@ -109,6 +101,31 @@ export function normalizeSpec(input: unknown, connections?: (string | SpecConnec
 
   if (errors.length) throw new ReportSpecError(`The report spec has problems:\n- ${errors.join("\n- ")}`);
   return { title: title!, description: str(spec.description), ...(params.length ? { params } : {}), widgets };
+}
+
+/** Checks report (or verified query) parameters. */
+function parseParams(raw: unknown, errors: string[]): ReportParam[] {
+  const params: ReportParam[] = [];
+  arr(raw).forEach((rawP, i) => {
+    const p = obj(rawP);
+    const name = str(p.name);
+    if (!name || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return errors.push(`params[${i}].name must be an identifier.`);
+    const type = (str(p.type) ?? "text") as ReportParam["type"];
+    if (!PARAM_TYPES.includes(type)) errors.push(`params[${i}].type must be one of ${PARAM_TYPES.join(", ")}.`);
+    const options = arr(p.options).map((o) => String(o));
+    if (type === "select" && !options.length) errors.push(`params[${i}] is a select and needs options.`);
+    params.push({ name, label: str(p.label), type, default: p.default == null ? undefined : String(p.default), ...(options.length ? { options } : {}) });
+  });
+  return params;
+}
+
+/** Checks one query on its own, for verified queries. Throws ReportSpecError with every problem. */
+export function normalizeQuery(raw: unknown, connections: SpecConnection[], rawParams?: unknown): { query: ReportQuery; params: ReportParam[] } {
+  const errors: string[] = [];
+  const params = parseParams(rawParams, errors);
+  const query = checkQuery(raw, "query", errors, connections, new Set(params.map((p) => p.name)));
+  if (errors.length || !query) throw new ReportSpecError(`The query has problems:\n- ${(errors.length ? errors : ["query is required."]).join("\n- ")}`);
+  return { query, params };
 }
 
 function checkQuery(raw: unknown, where: string, errors: string[], conns: SpecConnection[] | undefined, params: Set<string>): ReportQuery | undefined {

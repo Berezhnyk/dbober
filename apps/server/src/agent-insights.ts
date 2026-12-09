@@ -15,6 +15,8 @@ import {
 } from "@klymbak/server";
 import type { PasswordAuth } from "./auth.ts";
 import { DbError, toDbError, type MySqlService } from "./mysql.ts";
+import { formatItem, KNOWLEDGE_KINDS, type KnowledgeService } from "./knowledge.ts";
+import { conceptSummary } from "./ontology.ts";
 import { fillQueryParams, type ProjectService } from "./projects.ts";
 import { ReportSpecError } from "./reports.ts";
 import { hasErrors, modelSummary, parseModel } from "./semantic.ts";
@@ -25,6 +27,7 @@ export interface InsightsDeps {
   store: Store;
   db: MySqlService;
   projects: ProjectService;
+  knowledge: KnowledgeService;
   auth: PasswordAuth;
   dataDir: string;
   agentMaxRows: number;
@@ -50,6 +53,13 @@ How to work:
 - To change an existing report, get_report it, then update_report with the full new spec.
 - Never ask for or reveal passwords.
 
+Concepts (the ontology): the model's concepts name the business things people ask about, with synonyms, the entities that hold them (represented_by, with the key that identifies one), relations, hierarchies, what coded values mean, and units. Map the person's words to concepts through their synonyms, filter on coded values by their meaning, use relations and their via to join, and drill along hierarchies. When a concept lives in two sources (MySQL and Azure), query each source and combine the answers yourself by the shared key. Call get_ontology for the details of a concept.
+
+Knowledge: the team keeps reviewed rules, definitions, caveats, verified queries and notes. Pinned ones are below; others that match a question arrive with it, and search_knowledge finds more. Rules and definitions win over your own assumptions. Prefer a verified query that answers the question (fill its params) over writing a new one. Mention any caveat that touches the data you used.
+- End every answer that uses data with one line: "Based on:" followed by the measures, metrics and knowledge items you relied on. Write knowledge items as the Markdown links they come with, exactly: [Title](#knowledge/<id>).
+- When the person corrects you or states how something should be counted ("revenue excludes refunds", "fiscal year starts in April"), call propose_knowledge so the team can keep it. They review it before it counts. Do not propose what the model or an approved item already says.
+- When the person confirms a result is right and it answers a question likely to come back, offer save_verified_query.
+
 Report spec (JSON):
 { "title": "...", "description": "...",
   "params": [{ "name": "start", "label": "From", "type": "date", "default": "2026-01-01" }],
@@ -61,6 +71,7 @@ Report spec (JSON):
     { "id": "notes", "type": "text", "markdown": "Paid orders since {{start}}: **{{orders}}**", "query": { ... } },
     { "id": "top", "type": "table", "title": "Top customers", "query": { ... }, "pageSize": 10 }
   ] }
+Any widget may also carry "basedOn": ["<knowledge id>", ...] (the rules, definitions and caveats it follows) and "verifiedQuery": "<knowledge id>" when its query is a verified query used as is. Always fill them when they apply: the report shows them to readers.
 Azure Table queries use the same widgets, with a different query:
     { "connection": "<azure alias>", "table": "Devices", "filter": "PartitionKey eq {{site}} and Timestamp ge {{start}}",
       "groupBy": ["Timestamp:day", "Model"], "measures": [{ "name": "devices", "agg": "count" }, { "name": "avg_temp", "agg": "avg", "property": "Temperature" }],
@@ -74,7 +85,7 @@ function projectOf(user: AgentUser): string {
   return id;
 }
 
-export function createInsightsTools({ store, projects, agentMaxRows }: Pick<InsightsDeps, "store" | "projects" | "agentMaxRows">) {
+export function createInsightsTools({ store, projects, knowledge, agentMaxRows }: Pick<InsightsDeps, "store" | "projects" | "knowledge" | "agentMaxRows">) {
   const project = (user: AgentUser) => projects.project(projectOf(user));
   const connectionArg = Type.String({ description: "Connection alias from the project (see the semantic model or list_project_connections)." });
   const fail = (error: unknown) => {
@@ -197,8 +208,10 @@ export function createInsightsTools({ store, projects, agentMaxRows }: Pick<Insi
       ctx.progress("Running…");
       try {
         const q = sql ? { connection, database, sql } : { connection, table, filter, groupBy, measures: measures as ReportQuery["measures"], select, orderBy, limit };
-        const data = await projects.query(project(ctx.user), q, { maxRows: agentMaxRows });
-        const blocks: UiBlock[] = [resultTable(data)];
+        const p = project(ctx.user);
+        const data = await projects.query(p, q, { maxRows: agentMaxRows });
+        const warnings = knowledge.ruleWarnings(p, q as ReportQuery);
+        const blocks: UiBlock[] = [resultTable(data), ui.actions([{ label: "Save as verified query", kind: "event", event: "save-verified-query", payload: { query: q } }])];
         if (visualize) {
           const rows = toObjects(data);
           blocks.unshift(
@@ -211,7 +224,7 @@ export function createInsightsTools({ store, projects, agentMaxRows }: Pick<Insi
             }),
           );
         }
-        return { text: summarize(data), ui: blocks };
+        return { text: `${summarize(data)}${warnings.length ? `\n\nCheck these rules before you rely on this result:\n- ${warnings.join("\n- ")}` : ""}`, ui: blocks };
       } catch (error) {
         return fail(error);
       }
@@ -268,6 +281,13 @@ export function createInsightsTools({ store, projects, agentMaxRows }: Pick<Insi
   /** Runs every widget once so broken SQL is caught before a report is saved. */
   async function dryRun(p: Project, spec: ReportSpec): Promise<string[]> {
     const failures: string[] = [];
+    for (const w of spec.widgets) {
+      for (const id of [...(w.basedOn ?? []), ...(w.verifiedQuery ? [w.verifiedQuery] : [])]) {
+        const item = store.getKnowledge(id);
+        if (!item || item.projectId !== p.id) failures.push(`${w.id}: knowledge item ${id} does not exist in this project.`);
+        else if (id === w.verifiedQuery && item.kind !== "query") failures.push(`${w.id}: ${id} is a ${item.kind}, not a verified query; cite it in basedOn instead.`);
+      }
+    }
     await Promise.all(
       spec.widgets.map(async (w) => {
         if (!w.query) return;
@@ -283,6 +303,12 @@ export function createInsightsTools({ store, projects, agentMaxRows }: Pick<Insi
       }),
     );
     return failures;
+  }
+
+  /** Rules a saved report's widgets may break: reported to the assistant, not blocking. */
+  function withRuleWarnings<T extends { text: string }>(out: T, p: Project, spec: ReportSpec): T {
+    const warnings = spec.widgets.flatMap((w) => (w.query ? knowledge.ruleWarnings(p, w.query).map((x) => `${w.id}: ${x}`) : []));
+    return warnings.length ? { ...out, text: `${out.text}\nCheck these widgets against the team's rules and update the report if they apply:\n- ${warnings.join("\n- ")}` } : out;
   }
 
   const specArg = Type.Object(
@@ -319,7 +345,7 @@ export function createInsightsTools({ store, projects, agentMaxRows }: Pick<Insi
         const failures = await dryRun(p, clean);
         if (failures.length) return { text: `Not saved. Fix these widgets:\n- ${failures.join("\n- ")}`, isError: true };
         const report = store.createReport(p.id, clean, ctx.sessionId, "Created in a conversation");
-        return reportOutput(report.id, clean.title, "Created", report.version);
+        return withRuleWarnings(reportOutput(report.id, clean.title, "Created", report.version), p, clean);
       } catch (error) {
         if (error instanceof ReportSpecError) return { text: error.message, isError: true };
         return fail(error);
@@ -342,7 +368,7 @@ export function createInsightsTools({ store, projects, agentMaxRows }: Pick<Insi
         const failures = await dryRun(p, clean);
         if (failures.length) return { text: `Not saved. Fix these widgets:\n- ${failures.join("\n- ")}`, isError: true };
         const report = store.updateReport(report_id, clean, summary)!;
-        return reportOutput(report.id, clean.title, "Updated", report.version);
+        return withRuleWarnings(reportOutput(report.id, clean.title, "Updated", report.version), p, clean);
       } catch (error) {
         if (error instanceof ReportSpecError) return { text: error.message, isError: true };
         return fail(error);
@@ -375,14 +401,146 @@ export function createInsightsTools({ store, projects, agentMaxRows }: Pick<Insi
     },
   });
 
+  const getOntology = defineTool({
+    name: "get_ontology",
+    label: "Read concepts",
+    description: "The concepts of the semantic model: synonyms, entities and keys, attributes, hierarchies, relations, coded values and units. All of them, or one by name.",
+    readOnly: true,
+    parameters: Type.Object({ concept: Type.Optional(Type.String()) }),
+    execute: ({ concept }, ctx) => {
+      const model = projects.latestModel(project(ctx.user));
+      if (!model?.concepts.length) return "The model defines no concepts yet. Work from the entities, and suggest concepts with propose_model_change if they would help.";
+      const list = concept ? model.concepts.filter((c) => c.name === concept || c.synonyms.some((s) => s.toLowerCase() === concept.toLowerCase())) : model.concepts;
+      if (!list.length) return { text: `No concept "${concept}". Concepts: ${model.concepts.map((c) => c.name).join(", ")}.`, isError: true };
+      return JSON.stringify(list, null, 1);
+    },
+  });
+
+  const searchKnowledge = defineTool({
+    name: "search_knowledge",
+    label: "Search knowledge",
+    description: "Search the team's approved knowledge (rules, definitions, caveats, verified queries, notes) by words. Returns items with their ids and links to cite.",
+    readOnly: true,
+    parameters: Type.Object({
+      query: Type.String({ description: "Words to look for, e.g. 'revenue refunds'." }),
+      kind: Type.Optional(Type.Union(KNOWLEDGE_KINDS.map((k) => Type.Literal(k)))),
+    }),
+    execute: ({ query, kind }, ctx) => {
+      const hits = knowledge.search(project(ctx.user), query, { limit: 8, kind });
+      return hits.length ? hits.map((h) => `- ${formatItem(h.item)}`).join("\n") : "Nothing in the knowledge library matches.";
+    },
+  });
+
+  const getKnowledge = defineTool({
+    name: "get_knowledge",
+    label: "Read a knowledge item",
+    description: "One knowledge item in full, by id.",
+    readOnly: true,
+    parameters: Type.Object({ id: Type.String() }),
+    execute: ({ id }, ctx) => {
+      try {
+        const item = knowledge.item(project(ctx.user), id);
+        return `${formatItem(item)}\nStatus: ${item.status}. Tags: ${item.tags.join(", ") || "none"}. Concepts: ${item.concepts.join(", ") || "none"}.\n\n${item.body}`;
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  });
+
+  const proposeKnowledge = defineTool({
+    name: "propose_knowledge",
+    label: "Propose knowledge",
+    description:
+      "Propose a rule, definition, caveat or note for the team's knowledge library, after the person corrected you or stated how something works. The person reviews and may edit it; approved items guide every later conversation.",
+    sequential: true,
+    parameters: Type.Object({
+      kind: Type.Union([Type.Literal("rule"), Type.Literal("definition"), Type.Literal("caveat"), Type.Literal("note")]),
+      title: Type.String({ description: "A short statement, e.g. 'Revenue excludes refunded orders'." }),
+      body: Type.String({ description: "The details in Markdown: what it means, where it applies, the source (who said it, in which conversation)." }),
+      concepts: Type.Optional(Type.Array(Type.String(), { description: "Concept names it is about." })),
+      entities: Type.Optional(Type.Array(Type.String(), { description: "Entity names it is about." })),
+      tags: Type.Optional(Type.Array(Type.String())),
+      enforce: Type.Optional(
+        Type.Object(
+          {
+            entities: Type.Array(Type.String()),
+            contains: Type.String({ description: "Text every query on these entities should include, e.g. status <> 'refunded'." }),
+            when: Type.Optional(Type.String({ description: "Only check queries that also contain this text, e.g. the column the rule is about (total)." })),
+          },
+          { description: "Rules only: a check DBober runs on queries." },
+        ),
+      ),
+    }),
+    approval: ({ kind, title }) => ({ title: `Add a ${kind} to the project's knowledge`, description: title, risk: "low", edit: [{ name: "title", label: "Title", multiline: false }, { name: "body", label: "Details" }] }),
+    execute: (args, ctx) => {
+      const p = project(ctx.user);
+      try {
+        // Approval in the chat is the review, so the item is approved right away.
+        const item = knowledge.create(p, { ...args, status: "approved" }, { author: "assistant", sessionId: ctx.sessionId, note: "Proposed in a conversation and approved there" });
+        return {
+          text: `Saved ${item.kind} "${item.title}" as ${item.id}. Cite it as [${item.title}](#knowledge/${item.id}).`,
+          ui: [ui.alert("success", `Added to knowledge: ${item.title}`), ui.actions([{ label: "Open", kind: "event", event: "open-knowledge", payload: { projectId: p.id, itemId: item.id } }])],
+        };
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  });
+
+  const saveVerifiedQuery = defineTool({
+    name: "save_verified_query",
+    label: "Save verified query",
+    description: "Save a query the person confirmed as right, with the question it answers, so later conversations and reports reuse it. Use {{param}} placeholders with params for parts that change, such as dates.",
+    sequential: true,
+    parameters: Type.Object({
+      title: Type.String({ description: "The question it answers, e.g. 'Monthly revenue'." }),
+      body: Type.String({ description: "What it returns, its columns and anything to know when reusing it." }),
+      query: Type.Any({ description: "The query, as in a report widget: { connection, sql } or { connection, table, filter, groupBy, measures, ... }." }),
+      params: Type.Optional(Type.Array(Type.Any(), { description: "Parameters its placeholders use, as in a report spec." })),
+      concepts: Type.Optional(Type.Array(Type.String())),
+      tags: Type.Optional(Type.Array(Type.String())),
+    }),
+    approval: ({ title }) => ({ title: "Save a verified query", description: title, risk: "low", edit: [{ name: "title", label: "Question", multiline: false }, { name: "body", label: "Notes" }] }),
+    execute: async (args, ctx) => {
+      const p = project(ctx.user);
+      try {
+        const input = knowledge.normalize(p, { ...args, kind: "query", status: "approved" });
+        await projects.query(p, fillQueryParams(input.query!, { title: "", widgets: [], params: input.params ?? [] }, {}), { maxRows: 5 });
+        const item = knowledge.create(p, input, { author: "assistant", sessionId: ctx.sessionId, note: "Saved from a conversation" });
+        return {
+          text: `Saved verified query ${item.id}. In reports, set "verifiedQuery": "${item.id}" on widgets that use it as is.`,
+          ui: [ui.alert("success", `Verified query saved: ${item.title}`), ui.actions([{ label: "Open", kind: "event", event: "open-knowledge", payload: { projectId: p.id, itemId: item.id } }])],
+        };
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  });
+
   return {
-    tools: [getModel, listConnections, listTables, describeTable, runQuery, proposeModel, createReport, updateReport, listReports, getReport],
+    tools: [
+      getModel,
+      getOntology,
+      searchKnowledge,
+      getKnowledge,
+      listConnections,
+      listTables,
+      describeTable,
+      runQuery,
+      proposeModel,
+      proposeKnowledge,
+      saveVerifiedQuery,
+      createReport,
+      updateReport,
+      listReports,
+      getReport,
+    ],
     hooks: [modelGuard],
   };
 }
 
 /** The prompt for a project's conversation: base rules, the project and its latest valid model. */
-export function insightsPrompt(store: Store, projectId: string, projects?: ProjectService): { prompt: string; modelVersion: number | null } {
+export function insightsPrompt(store: Store, projectId: string, projects?: ProjectService, knowledge?: KnowledgeService): { prompt: string; modelVersion: number | null } {
   const p = store.getProject(projectId);
   if (!p) return { prompt: BASE_PROMPT, modelVersion: null };
   const model = store.getModelVersion(p.id, undefined, true);
@@ -394,7 +552,10 @@ export function insightsPrompt(store: Store, projectId: string, projects?: Proje
   if (model) {
     const parsed = parseModel(model.yaml, projects?.specConnections(p)).model;
     modelText = `Semantic model, version ${model.version}${parsed ? `\n${modelSummary(parsed)}` : ""}\n\n\`\`\`yaml\n${model.yaml}\n\`\`\``;
+    if (parsed?.concepts.length) modelText += `\n\nConcepts:\n${conceptSummary(parsed.concepts)}`;
   }
+  const pinned = knowledge?.pinned(p) ?? [];
+  if (pinned.length) modelText += `\n\nPinned knowledge (always applies):\n${pinned.map((i) => `- ${formatItem(i)}`).join("\n")}`;
   return {
     prompt: `${BASE_PROMPT}\n\n## Project: ${p.name}\n${p.description ? `${p.description}\n` : ""}\nConnections:\n${connections.join("\n") || "- none yet"}\n\n${modelText}`,
     modelVersion: model?.version ?? null,
@@ -414,7 +575,18 @@ export function createInsightsAgent(deps: InsightsDeps) {
     sessionStart: ({ ctx }) => {
       const projectId = String(ctx.user.projectId ?? "");
       if (!projectId) return;
-      store.recordConversation(ctx.sessionId, projectId, insightsPrompt(store, projectId, deps.projects).modelVersion);
+      store.recordConversation(ctx.sessionId, projectId, insightsPrompt(store, projectId, deps.projects, deps.knowledge).modelVersion);
+    },
+  };
+
+  // Each question brings the concepts it mentions and the knowledge that matches it.
+  const knowledgeHook: Hook = {
+    name: "knowledge-context",
+    userPromptSubmit: ({ prompt, ctx }) => {
+      const project = store.getProject(String(ctx.user.projectId ?? ""));
+      if (!project) return;
+      const context = deps.knowledge.contextFor(project, prompt);
+      return context ? { context } : undefined;
     },
   };
 
@@ -424,7 +596,7 @@ export function createInsightsAgent(deps: InsightsDeps) {
       description: "Ask questions about this project's data. Answers follow the semantic model, and useful answers can become reports.",
       suggestions: ["What are the key numbers this month?", "How has revenue trended over the last 12 months?", "Which customers buy the most?", "Build me a sales overview report"],
     },
-    systemPrompt: ({ user }) => insightsPrompt(store, String(user.projectId ?? ""), deps.projects).prompt,
+    systemPrompt: ({ user }) => insightsPrompt(store, String(user.projectId ?? ""), deps.projects, deps.knowledge).prompt,
     models: {
       custom,
       default: defaultModel
@@ -432,7 +604,7 @@ export function createInsightsAgent(deps: InsightsDeps) {
         : ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5", "google/gemini-3.8-flash", "openrouter/anthropic/claude-sonnet-5.5"],
     },
     tools,
-    hooks: [recordHook, ...hooks],
+    hooks: [recordHook, knowledgeHook, ...hooks],
     schedules: false,
     storage: fileStorage(join(dataDir, "insights")),
     // Each project is its own "user", so a project lists only its own conversations.

@@ -26,3 +26,21 @@ entities:
 glossary:
   - { term: low battery, definition: "Battery below 20 (percent)." }
   - { term: offline, definition: "Online is false: the sensor missed its last check-in." }
+
+concepts:
+  Sensor:
+    label: Sensor
+    description: A temperature sensor installed in a city. Each one reports its latest reading.
+    synonyms: [device, probe]
+    represented_by: [{ entity: devices, key: RowKey }]
+    attributes:
+      sensor: { entity: devices, dimension: sensor }
+      city: { entity: devices, dimension: city }
+      firmware: { entity: devices, dimension: firmware }
+      online: { entity: devices, dimension: online }
+    hierarchies:
+      location: [sensor, city]
+    values:
+      city: { kyiv: Kyiv, prague: Prague, warsaw: Warsaw }
+      online: { "true": Reported at its last check-in, "false": Missed its last check-in }
+    units: { avg_temperature: °C, max_temperature: °C, avg_battery: percent }

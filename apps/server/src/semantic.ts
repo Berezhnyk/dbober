@@ -1,5 +1,6 @@
 import { LineCounter, parseDocument, stringify, type Document } from "yaml";
 import { AZURE_AGGS } from "./azure-aggregate.ts";
+import { parseConcepts, type SemanticConcept } from "./ontology.ts";
 import type { ConnectionKind, ModelProblem, ProjectConnection, Relations } from "./types.ts";
 
 /** A project connection as the model sees it. A bare string is a MySQL alias. */
@@ -17,6 +18,8 @@ export interface SemanticModel {
   entities: Record<string, SemanticEntity>;
   metrics: SemanticMetric[];
   glossary: { term: string; definition: string }[];
+  /** The ontology layer: business concepts mapped to entities. */
+  concepts: SemanticConcept[];
 }
 
 export interface SemanticEntity {
@@ -81,7 +84,7 @@ export function parseModel(yaml: string, connections?: ModelConnection[]): Parse
   }
 
   for (const key of Object.keys(root)) {
-    if (!["version", "name", "description", "entities", "metrics", "glossary"].includes(key)) add("warning", [key], `Unknown key "${key}" is ignored.`);
+    if (!["version", "name", "description", "entities", "metrics", "glossary", "concepts"].includes(key)) add("warning", [key], `Unknown key "${key}" is ignored.`);
   }
   if (root.version === undefined) add("warning", ["version"], "Add `version: 1` so the format can evolve.");
   else if (root.version !== 1) add("error", ["version"], "Only `version: 1` is supported.");
@@ -93,6 +96,7 @@ export function parseModel(yaml: string, connections?: ModelConnection[]): Parse
     entities: {},
     metrics: [],
     glossary: [],
+    concepts: [],
   };
   const names = new Set<string>();
 
@@ -202,6 +206,7 @@ export function parseModel(yaml: string, connections?: ModelConnection[]): Parse
     if (!term || !definition) return add("warning", path, "A glossary entry needs a term and a definition.");
     model.glossary.push({ term, definition });
   });
+  model.concepts = parseConcepts(root.concepts, model.entities, add, new Set(model.metrics.map((m) => m.name)));
 
   return { model, problems };
 }
@@ -301,6 +306,12 @@ export async function checkAgainstSchema(
       entity.measures.forEach((m, i) => {
         if (m.property && sample.sampled && !known.has(m.property)) add("warning", ["entities", name, "measures", i], `Property "${m.property}" was not seen in ${where}.`);
       });
+      for (const c of model.concepts) {
+        c.represented_by.forEach((r, i) => {
+          if (r.entity === name && r.key && sample.sampled && !known.has(r.key))
+            add("warning", ["concepts", c.name, "represented_by", i], `Key property "${r.key}" was not seen in ${where}.`);
+        });
+      }
       continue;
     }
     const { database, table } = splitTable(entity.table, conn.database);
@@ -323,6 +334,12 @@ export async function checkAgainstSchema(
       continue;
     }
     const cols = new Set(t.columns.map((c) => c.name.toLowerCase()));
+    for (const c of model.concepts) {
+      c.represented_by.forEach((r, i) => {
+        if (r.entity === name && r.key && !cols.has(r.key.toLowerCase()))
+          add("error", ["concepts", c.name, "represented_by", i], `Key column "${r.key}" was not found in ${database}.${t.name}.`);
+      });
+    }
     entity.dimensions.forEach((d, i) => {
       if (d.column && !d.sql && !cols.has(d.column.toLowerCase()))
         add("error", ["entities", name, "dimensions", i], `Column "${d.column}" was not found in ${database}.${t.name}.`);
@@ -443,5 +460,6 @@ export function modelSummary(model: SemanticModel): string {
     lines.push(`- ${name} (${e.connection}: ${e.source === "azure" ? "Azure table " : ""}${e.table}${e.filter ? ` where ${e.filter}` : ""}): ${e.measures.length} measures, ${e.dimensions.length} dimensions`);
   }
   if (model.metrics.length) lines.push(`- metrics: ${model.metrics.map((m) => m.name).join(", ")}`);
+  if (model.concepts.length) lines.push(`- concepts: ${model.concepts.map((c) => c.name).join(", ")}`);
   return lines.join("\n");
 }

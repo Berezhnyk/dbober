@@ -17,6 +17,7 @@ const shown = computed(() => {
 
 const SECTIONS: { section: ProjectSection; label: string; icon: IconName }[] = [
   { section: "model", label: "Semantic model", icon: "layers" },
+  { section: "knowledge", label: "Knowledge", icon: "book" },
   { section: "conversations", label: "Conversations", icon: "chat" },
 ];
 
@@ -123,6 +124,10 @@ async function remove(p: Project) {
                   <Icon :name="s.icon" :size="14" class="node__icon" />
                   <span class="node__name">{{ s.label }}</span>
                   <span v-if="s.section === 'model'" class="node__meta">{{ p.modelVersion ? `v${p.modelVersion}` : "none" }}</span>
+                  <span v-if="s.section === 'knowledge'" class="node__meta">
+                    <span v-if="p.knowledgeDrafts" class="badge badge--warning" :title="`${p.knowledgeDrafts} draft(s) to review`">{{ p.knowledgeDrafts }}</span>
+                    {{ p.knowledgeCount }}
+                  </span>
                 </button>
               </div>
             </li>

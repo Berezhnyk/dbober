@@ -1,0 +1,107 @@
+[
+  {
+    "key": "revenue-rule",
+    "kind": "rule",
+    "title": "Revenue leaves out cancelled and refunded orders",
+    "body": "Revenue, sales and average order value only count orders whose `status` is not `cancelled` or `refunded`. Use the `revenue` measure, or filter with `status NOT IN ('cancelled','refunded')` when writing SQL.",
+    "concepts": [
+      "Order"
+    ],
+    "entities": [
+      "orders"
+    ],
+    "tags": [
+      "finance"
+    ],
+    "pinned": true,
+    "enforce": {
+      "entities": [
+        "orders"
+      ],
+      "when": "total",
+      "contains": "NOT IN ('cancelled','refunded')"
+    }
+  },
+  {
+    "key": "active-customer",
+    "kind": "definition",
+    "title": "Active customer",
+    "body": "A customer with at least one order that was not cancelled in the **last 90 days**, counted from today. Customers who only have refunded orders still count as active.",
+    "concepts": [
+      "Customer",
+      "Order"
+    ],
+    "entities": [
+      "customers",
+      "orders"
+    ],
+    "tags": [
+      "customers"
+    ]
+  },
+  {
+    "key": "fiscal-year",
+    "kind": "definition",
+    "title": "Fiscal year",
+    "body": "The shop's fiscal year is the calendar year (January to December). Quarters are calendar quarters.",
+    "tags": [
+      "finance"
+    ]
+  },
+  {
+    "key": "region-caveat",
+    "kind": "caveat",
+    "title": "Order dates are in UTC",
+    "body": "`placed_at` is stored in UTC. Daily numbers for customers in the Americas shift by a day around midnight, so compare weeks or months rather than single days.",
+    "concepts": [
+      "Order"
+    ],
+    "entities": [
+      "orders"
+    ],
+    "tags": [
+      "data quality"
+    ]
+  },
+  {
+    "key": "monthly-revenue",
+    "kind": "query",
+    "title": "Monthly revenue",
+    "body": "Revenue per calendar month since a start date. Use it for trends and for the revenue KPI.",
+    "concepts": [
+      "Order"
+    ],
+    "entities": [
+      "orders"
+    ],
+    "tags": [
+      "finance"
+    ],
+    "query": {
+      "connection": "shop",
+      "sql": "SELECT DATE_FORMAT(placed_at, '%Y-%m') AS month, SUM(total) AS revenue, COUNT(*) AS orders\nFROM orders\nWHERE placed_at >= {{start}} AND status NOT IN ('cancelled','refunded')\nGROUP BY month\nORDER BY month"
+    },
+    "params": [
+      {
+        "name": "start",
+        "label": "From",
+        "type": "date",
+        "default": "2026-01-01"
+      }
+    ]
+  },
+  {
+    "key": "returns-note",
+    "kind": "note",
+    "title": "Why refunds rose in spring",
+    "body": "Most refunds in March and April came from one tent model with a faulty zip; the supplier fixed it in May. Mention this when someone asks about the refund rate.",
+    "concepts": [
+      "Order",
+      "Product"
+    ],
+    "tags": [
+      "refunds"
+    ],
+    "status": "draft"
+  }
+]

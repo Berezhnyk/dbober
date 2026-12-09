@@ -97,9 +97,51 @@ Entities can also live on an **Azure Storage** connection of the project. Azure 
 
 The full sample is [demo/projects/fleet-model.yaml](demo/projects/fleet-model.yaml).
 
+### Concepts (ontology)
+
+Entities say where data lives; **concepts** say what it means. Under `concepts:` in the same model YAML (so they are versioned and checked with it), each concept names the entities that hold it, the words people use for it, how it relates to other concepts, and what coded values mean:
+
+```yaml
+concepts:
+  Order:
+    synonyms: [purchase, sale]
+    represented_by: [{ entity: orders, key: id }]
+    attributes:
+      status: { entity: orders, dimension: status }
+    relations:
+      - { name: placed_by, concept: Customer, cardinality: many_to_one, via: orders.customer_id = customers.id }
+    values:
+      status: { cancelled: Cancelled before shipping; not revenue, refunded: Money returned; not revenue }
+    units: { revenue: USD }
+```
+
+- Switch the model editor from **YAML** to **Concepts** to see them as a graph and edit them in a form: drag from a concept's bottom edge to another to relate them, and **Draft concepts** adds one per entity that has none, with relations from the joins and values from MySQL `ENUM` columns. The graph writes the YAML, keeping your comments; node positions stay in your browser.
+- Checks cover unknown entities, dimensions and concepts, a synonym used by two concepts, hierarchy levels that are not attributes, and (with **Check against data**) keys that are not columns.
+- In conversations, a question that names a concept (or a synonym, such as "clients") brings that concept's entities and coded values along. Optional `hierarchies` (`location: [sensor, city]`) describe drill paths.
+
+### Knowledge
+
+The **Knowledge** section of a project holds what the team knows about the data and a new analyst would get wrong:
+
+| Kind | Use it for | How it is used |
+| --- | --- | --- |
+| Rule | Something every answer must follow ("revenue leaves out cancelled orders") | Optionally checked: queries on chosen entities (that use a given column) must contain a text, or the assistant gets a warning |
+| Definition | What a term means here ("active customer") | Found by search |
+| Caveat | A known gap or quirk ("order dates are in UTC") | Found by search; shown under report widgets |
+| Verified query | A checked query for a common question, with its parameters | Reused by the assistant; a report widget that uses it as is shows **Verified** |
+| Note | Background | Found by search |
+
+- Only **approved** items reach conversations and reports. **Pinned** items go into every conversation; the rest are found by full-text search (SQLite FTS5) over titles, text, tags and the linked concepts' synonyms, and up to five matching items are added to each question.
+- Answers cite what they used as links that open the item. When you correct the assistant, it can **propose** a rule, definition or caveat; approving it in the chat (you can edit it first) saves it. After a query, **Save as verified query** opens it as a new item for you to name.
+- Report widgets record what they are **based on**; the report lists those items under "How to read this report" and warns when one changed after the report was saved.
+- Every edit keeps a revision with an optional note, and each item shows the reports that use it. The samples are [demo/projects/shop-knowledge.json](demo/projects/shop-knowledge.json) and [demo/projects/fleet-knowledge.json](demo/projects/fleet-knowledge.json).
+
+![The concept graph of the sample shop model](docs/screenshots/project-concepts.png)
+![A rule in the Knowledge section, with its query check](docs/screenshots/project-knowledge.png)
+
 ### Conversations
 
-Each project has its own conversations with the insights assistant (klymbak). It gets the project's latest valid semantic model, uses its measures, metrics and glossary, and runs **read-only** SQL on the project's MySQL connections, or table queries (filter, group by, aggregates) on its Azure Storage connections. It can chart results inline, propose a new model version (you review and can edit the YAML before it is saved), and create or update reports. Conversations need a model key, as for the assistant.
+Each project has its own conversations with the insights assistant (klymbak). It gets the project's latest valid semantic model, uses its measures, metrics and glossary, and runs **read-only** SQL on the project's MySQL connections, or table queries (filter, group by, aggregates) on its Azure Storage connections. It follows the project's concepts and approved knowledge (see above), cites the items it used, can chart results inline, propose a new model version (you review and can edit the YAML before it is saved), and create or update reports. Conversations need a model key, as for the assistant.
 
 ### Reports
 

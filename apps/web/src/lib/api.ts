@@ -26,6 +26,9 @@ import type {
   QueueInfo,
   QueueMessage,
   HistoryEntry,
+  KnowledgeInput,
+  KnowledgeItem,
+  KnowledgeRevision,
   QueryResult,
   Relations,
   ResultSet,
@@ -165,6 +168,7 @@ export const api = {
     saveModel: (id: string, yaml: string, message: string) => request<ModelVersion>("POST", `/projects/${enc(id)}/model`, { yaml, message }),
     validateModel: (id: string, yaml: string, live = true) => request<{ problems: ModelProblem[] }>("POST", `/projects/${enc(id)}/model/validate`, { yaml, live }),
     draftModel: (id: string) => request<{ yaml: string }>("POST", `/projects/${enc(id)}/model/draft`),
+    draftConcepts: (id: string, yaml: string) => request<{ yaml: string }>("POST", `/projects/${enc(id)}/model/draft-concepts`, { yaml }),
     conversations: (id: string) => request<ConversationMeta[]>("GET", `/projects/${enc(id)}/conversations`),
     /** Runs a widget query (SQL or an Azure table query); {{params}} are filled with their defaults on the server. */
     query: (id: string, q: ReportQuery, params: ReportParam[] = []) => request<WidgetData>("POST", `/projects/${enc(id)}/query`, { ...q, params }),
@@ -173,7 +177,20 @@ export const api = {
     createReport: (id: string, spec: ReportSpec) => request<Report>("POST", `/projects/${enc(id)}/reports`, { spec }),
   },
 
+  knowledge: {
+    list: (projectId: string, filter: { status?: string; kind?: string; q?: string } = {}) => {
+      const qs = new URLSearchParams(Object.entries(filter).filter(([, v]) => v) as [string, string][]).toString();
+      return request<(KnowledgeItem & { snippet?: string })[]>("GET", `/projects/${enc(projectId)}/knowledge${qs ? `?${qs}` : ""}`);
+    },
+    get: (projectId: string, id: string) =>
+      request<{ item: KnowledgeItem; revisions: KnowledgeRevision[]; citedBy: { id: string; title: string }[] }>("GET", `/projects/${enc(projectId)}/knowledge/${enc(id)}`),
+    create: (projectId: string, input: KnowledgeInput) => request<KnowledgeItem>("POST", `/projects/${enc(projectId)}/knowledge`, input),
+    update: (projectId: string, id: string, input: Partial<KnowledgeInput> & { note?: string }) => request<KnowledgeItem>("PUT", `/projects/${enc(projectId)}/knowledge/${enc(id)}`, input),
+    remove: (projectId: string, id: string) => request<void>("DELETE", `/projects/${enc(projectId)}/knowledge/${enc(id)}`),
+  },
+
   reports: {
+    knowledge: (id: string) => request<{ items: KnowledgeItem[]; verified: Record<string, boolean>; stale: string[] }>("GET", `/reports/${enc(id)}/knowledge`),
     get: (id: string) => request<{ report: Report; project: Project }>("GET", `/reports/${enc(id)}`),
     update: (id: string, spec: ReportSpec, message: string) => request<Report>("PUT", `/reports/${enc(id)}`, { spec, message }),
     remove: (id: string) => request<void>("DELETE", `/reports/${enc(id)}`),

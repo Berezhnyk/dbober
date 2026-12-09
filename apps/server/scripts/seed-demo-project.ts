@@ -1,7 +1,8 @@
 /**
  * Adds the sample projects to a running DBober:
- * - "Shop analytics": a connection to the demo MySQL, demo/projects/shop-model.yaml and shop-report.json.
- * - "Sensor fleet": a connection to Azurite, demo/projects/fleet-model.yaml and fleet-report.json
+ * - "Shop analytics": a connection to the demo MySQL, demo/projects/shop-model.yaml, shop-knowledge.json
+ *   and shop-report.json.
+ * - "Sensor fleet": a connection to Azurite, demo/projects/fleet-model.yaml, fleet-knowledge.json and fleet-report.json
  *   (skipped when DEMO_AZURITE_HOST is set to "none").
  * Run by the `demo-seed` service of the compose demo profile, or locally:
  *   node scripts/seed-demo-project.ts
@@ -53,8 +54,8 @@ if (env.DBOBER_PASSWORD) await call("POST", "/auth/login", { password: env.DBOBE
 const projects = await call<{ name: string }[]>("GET", "/projects");
 const connections = await call<{ id: string; name: string }[]>("GET", "/connections");
 
-/** Creates a project with its model and report from demo/projects, unless one with that name exists. */
-async function seedProject(name: string, project: Record<string, unknown>, files: { model: string; report: string }) {
+/** Creates a project with its model, knowledge and report from demo/projects, unless one with that name exists. */
+async function seedProject(name: string, project: Record<string, unknown>, files: { model: string; knowledge: string; report: string }) {
   if (projects.some((p) => p.name === name)) {
     console.log(`"${name}" already exists; nothing to do.`);
     return;
@@ -64,8 +65,14 @@ async function seedProject(name: string, project: Record<string, unknown>, files
     yaml: readFileSync(`${dir}${files.model}`, "utf8"),
     message: "Sample model",
   });
-  const report = await call<{ id: string }>("POST", `/projects/${created.id}/reports`, { spec: JSON.parse(readFileSync(`${dir}${files.report}`, "utf8")) });
-  console.log(`Created "${name}": semantic model v${model.version}${model.valid ? "" : " (with errors)"} and a report at ${base}/r/${report.id}`);
+  // Knowledge items have a "key"; the report cites them as "@key" in basedOn and verifiedQuery.
+  const ids = new Map<string, string>();
+  for (const { key, ...item } of JSON.parse(readFileSync(`${dir}${files.knowledge}`, "utf8")) as { key: string }[]) {
+    ids.set(key, (await call<{ id: string }>("POST", `/projects/${created.id}/knowledge`, item)).id);
+  }
+  const spec = JSON.parse(readFileSync(`${dir}${files.report}`, "utf8"), (_key, v) => (typeof v === "string" && v.startsWith("@") && ids.has(v.slice(1)) ? ids.get(v.slice(1)) : v));
+  const report = await call<{ id: string }>("POST", `/projects/${created.id}/reports`, { spec });
+  console.log(`Created "${name}": semantic model v${model.version}${model.valid ? "" : " (with errors)"}, ${ids.size} knowledge items and a report at ${base}/r/${report.id}`);
 }
 
 if (!projects.some((p) => p.name === NAME)) {
@@ -85,7 +92,7 @@ if (!projects.some((p) => p.name === NAME)) {
   await seedProject(
     NAME,
     { description: "Orders, customers and products of the demo outdoor shop.", color: "blue", connections: [{ connectionId: connection.id, alias: "shop", database: "shop" }] },
-    { model: "shop-model.yaml", report: "shop-report.json" },
+    { model: "shop-model.yaml", knowledge: "shop-knowledge.json", report: "shop-report.json" },
   );
 } else console.log(`"${NAME}" already exists; nothing to do.`);
 
@@ -108,6 +115,6 @@ if (azuriteHost !== "none") {
   await seedProject(
     "Sensor fleet",
     { description: "Sensors in three cities, read from Azure Table storage (Azurite).", color: "violet", connections: [{ connectionId: connection.id, alias: "iot", database: null }] },
-    { model: "fleet-model.yaml", report: "fleet-report.json" },
+    { model: "fleet-model.yaml", knowledge: "fleet-knowledge.json", report: "fleet-report.json" },
   );
 }
