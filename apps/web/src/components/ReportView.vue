@@ -194,12 +194,28 @@ function printPage() {
   window.print();
 }
 
+const root = ref<HTMLElement>();
+const exporting = ref(false);
+async function exportPdf() {
+  if (!root.value || !spec.value || exporting.value) return;
+  exporting.value = true;
+  try {
+    const { exportReportPdf } = await import("../lib/pdf.ts");
+    const version = viewing.value?.version ?? report.value?.version;
+    await exportReportPdf(root.value, spec.value.title, `${project.value?.name ?? ""} · version ${version}`);
+  } catch (e) {
+    toast(`Couldn't export the PDF: ${errorText(e)}`, "danger");
+  } finally {
+    exporting.value = false;
+  }
+}
+
 const updatedLabel = computed(() => updatedAt.value.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
 const standaloneUrl = computed(() => `/r/${props.reportId}`);
 </script>
 
 <template>
-  <div class="report" :class="{ 'report--standalone': standalone }">
+  <div ref="root" class="report" :class="{ 'report--standalone': standalone }">
     <div v-if="loadError" class="empty">
       <h2>Can't open this report</h2>
       <p>{{ loadError }}</p>
@@ -239,7 +255,10 @@ const standaloneUrl = computed(() => `/r/${props.reportId}`);
             </select>
             <button v-if="!standalone && !viewing" class="btn btn--sm" type="button" @click="startEdit"><Icon name="pencil" :size="14" /> Edit</button>
             <a v-if="!standalone" class="btn btn--ghost btn--icon btn--sm" :href="standaloneUrl" target="_blank" rel="noopener" title="Open as a standalone page" aria-label="Open as a standalone page"><Icon name="external" :size="14" /></a>
-            <button v-if="standalone" class="btn btn--ghost btn--sm no-print" type="button" @click="printPage"><Icon name="download" :size="14" /> Print / PDF</button>
+            <button class="btn btn--ghost btn--sm no-print" type="button" :disabled="exporting" title="Download this report as a PDF file" @click="exportPdf">
+              <span v-if="exporting" class="spinner" /><Icon v-else name="download" :size="14" /> {{ exporting ? "Exporting…" : "Export PDF" }}
+            </button>
+            <button v-if="standalone" class="btn btn--ghost btn--sm no-print" type="button" @click="printPage">Print</button>
             <button v-if="!standalone" class="btn btn--ghost btn--icon btn--sm" type="button" title="Delete report" aria-label="Delete report" @click="remove"><Icon name="trash" :size="14" /></button>
           </template>
         </div>
@@ -422,6 +441,15 @@ a.report__ktitle:hover {
   overflow: visible;
   max-width: 1280px;
   margin: 0 auto;
+}
+/* While a PDF is drawn (lib/pdf.ts): paper width, full height, no scrolling. */
+.report--pdf {
+  width: 980px;
+  max-width: none;
+  height: auto;
+  min-height: 0;
+  overflow: visible;
+  margin: 0;
 }
 .report__head {
   display: flex;

@@ -460,3 +460,13 @@ kbd.key {
 .ctx-menu__item--danger {
   color: var(--color-danger);
 }
+
+/* Printing (a report page): let the document grow instead of scrolling inside panes. */
+@media print {
+  html,
+  body,
+  #app {
+    height: auto;
+    overflow: visible;
+  }
+}
