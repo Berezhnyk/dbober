@@ -1,0 +1,450 @@
+import { join } from "node:path";
+import {
+  createAgentServer,
+  defineTool,
+  fileStorage,
+  lmStudio,
+  ollama,
+  Type,
+  ui,
+  type AgentUser,
+  type Hook,
+  type OpenAICompatibleProviderConfig,
+  type TableColumn,
+  type UiBlock,
+} from "@klymbak/server";
+import type { PasswordAuth } from "./auth.ts";
+import { DbError, toDbError, type MySqlService } from "./mysql.ts";
+import type { ProjectService } from "./projects.ts";
+import { fillParams, ReportSpecError } from "./reports.ts";
+import { hasErrors, modelSummary, parseModel } from "./semantic.ts";
+import type { Store } from "./store.ts";
+import type { Project, ReportSpec, WidgetData } from "./types.ts";
+
+export interface InsightsDeps {
+  store: Store;
+  db: MySqlService;
+  projects: ProjectService;
+  auth: PasswordAuth;
+  dataDir: string;
+  agentMaxRows: number;
+  lmStudioUrl?: string;
+  ollamaUrl?: string;
+  defaultModel?: string;
+}
+
+/** The header the web UI sends to say which project a conversation belongs to. */
+export const PROJECT_HEADER = "x-dbober-project";
+
+const BASE_PROMPT = `You are DBober's data analyst. You help people get insights from the databases of one project, using the project's semantic model: a YAML description of the entities (tables), their dimensions and measures, joins, metrics and a glossary of business terms.
+
+How to work:
+- The semantic model is the agreed meaning of the data. Use its measures, metrics and glossary definitions instead of inventing your own (if "revenue" is SUM(total) on paid orders, use exactly that). Quote the measure or metric you used.
+- If you do not have the model in front of you, call get_semantic_model first.
+- Entities say which connection alias and table they live on. Write MySQL 8 SQL against those tables and run it with run_query. Read-only only: you cannot change data.
+- If a question needs a table or column the model does not describe, use list_tables and describe_table, answer carefully, and say the model does not cover it. Offer to extend the model with propose_model_change.
+- Answer in business terms first (the number, the trend, what stands out), then show how you got it. Round sensibly and name units and time ranges.
+- When a result is worth seeing as a chart, pass visualize to run_query.
+- When the person wants something to keep, share or revisit, build a report with create_report: a standalone page of widgets that re-run their queries whenever it is opened. Good reports have 2-4 KPI widgets on top (width 3 each), then charts (width 6 or 12), then a detail table. Use params with {{name}} placeholders for things like date ranges, and give them sensible defaults. Every widget query must run on its own; create_report runs them all once and tells you which ones fail.
+- To change an existing report, get_report it, then update_report with the full new spec.
+- Never ask for or reveal passwords.
+
+Report spec (JSON):
+{ "title": "...", "description": "...",
+  "params": [{ "name": "start", "label": "From", "type": "date", "default": "2026-01-01" }],
+  "widgets": [
+    { "id": "revenue", "type": "kpi", "title": "Revenue", "width": 3, "query": { "connection": "<alias>", "sql": "SELECT SUM(total) AS revenue, ... AS previous FROM ... WHERE created_at >= {{start}}" }, "value": "revenue", "compare": "previous", "compareLabel": "vs previous period", "format": "currency", "currency": "USD" },
+    { "id": "trend", "type": "chart", "kind": "line", "title": "Revenue by month", "width": 8, "query": { ... }, "x": "month", "y": ["revenue"] },
+    { "id": "mix", "type": "chart", "kind": "donut", "width": 4, "query": { ... }, "x": "status", "y": ["orders"] },
+    { "id": "by_country", "type": "chart", "kind": "bar", "query": { ... }, "x": "month", "y": ["revenue"], "series": "country", "stacked": true },
+    { "id": "notes", "type": "text", "markdown": "Paid orders since {{start}}: **{{orders}}**", "query": { ... } },
+    { "id": "top", "type": "table", "title": "Top customers", "query": { ... }, "pageSize": 10 }
+  ] }
+Chart kinds: line, bar, area, pie, donut. Formats: number, integer, currency, percent (0.25 = 25%), text, date. A text widget's {{column}} placeholders read the first row of its query. width is out of 12 (default 12).`;
+
+function projectOf(user: AgentUser): string {
+  const id = user.projectId;
+  if (typeof id !== "string") throw new DbError("This conversation is not attached to a project.");
+  return id;
+}
+
+export function createInsightsTools({ store, projects, agentMaxRows }: Pick<InsightsDeps, "store" | "projects" | "agentMaxRows">) {
+  const project = (user: AgentUser) => projects.project(projectOf(user));
+  const connectionArg = Type.String({ description: "Connection alias from the project (see the semantic model or list_project_connections)." });
+  const fail = (error: unknown) => {
+    const e = toDbError(error);
+    return { text: `${e.code && e.code !== "error" ? `${e.code}: ` : ""}${e.message}`, isError: true };
+  };
+
+  const getModel = defineTool({
+    name: "get_semantic_model",
+    label: "Read the semantic model",
+    description: "The project's semantic model (YAML): entities, dimensions, measures, joins, metrics and glossary. The latest valid version unless a version number is given.",
+    readOnly: true,
+    parameters: Type.Object({ version: Type.Optional(Type.Number()) }),
+    execute: ({ version }, ctx) => {
+      const p = project(ctx.user);
+      const v = version != null ? store.getModelVersion(p.id, version) : (store.getModelVersion(p.id, undefined, true) ?? store.getModelVersion(p.id));
+      if (!v) return `Project "${p.name}" has no semantic model yet. Work from the schema (list_tables, describe_table) and suggest one with propose_model_change.`;
+      return `Semantic model of "${p.name}", version ${v.version}${v.valid ? "" : " (has errors)"}:\n\n${v.yaml}`;
+    },
+  });
+
+  const listConnections = defineTool({
+    name: "list_project_connections",
+    label: "List project connections",
+    description: "The connections of this project: alias (used in the model and in queries), name, type and default database.",
+    readOnly: true,
+    parameters: Type.Object({}),
+    execute: (_, ctx) => {
+      const p = project(ctx.user);
+      const rows = p.connections.map((pc) => {
+        const c = store.getConnection(pc.connectionId);
+        return { alias: pc.alias, name: c?.name ?? "?", type: c?.kind ?? "?", database: pc.database ?? "", read_only: c?.readOnly ? "yes" : "no" };
+      });
+      return { text: JSON.stringify(rows), ui: ui.table({ title: `Connections in ${p.name}`, columns: Object.keys(rows[0] ?? { alias: 1 }).map((k) => ({ key: k, label: k })), rows }) };
+    },
+  });
+
+  const listTables = defineTool({
+    name: "list_tables",
+    label: "List tables",
+    description: "Tables and views in a database of a project connection (the connection's default database when omitted).",
+    readOnly: true,
+    parameters: Type.Object({ connection: connectionArg, database: Type.Optional(Type.String()) }),
+    execute: async ({ connection, database }, ctx) => {
+      try {
+        const pc = projects.resolve(project(ctx.user), connection);
+        const db = database ?? pc.database;
+        if (!db) return { text: "Name the database: this connection has no default.", isError: true };
+        const tables = await projects.tables(pc, db);
+        return tables.map((t) => `${t.name}${t.type === "view" ? " (view)" : ""} ~${t.rows ?? "?"} rows${t.comment ? ` — ${t.comment}` : ""}`).join("\n") || "No tables.";
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  });
+
+  const describeTable = defineTool({
+    name: "describe_table",
+    label: "Describe table",
+    description: "Columns, keys and foreign keys of a table on a project connection.",
+    readOnly: true,
+    parameters: Type.Object({ connection: connectionArg, database: Type.Optional(Type.String()), table: Type.String() }),
+    execute: async ({ connection, database, table }, ctx) => {
+      try {
+        const pc = projects.resolve(project(ctx.user), connection);
+        const db = database ?? pc.database;
+        if (!db) return { text: "Name the database: this connection has no default.", isError: true };
+        const t = await projects.table(pc, db, table);
+        return [
+          `${db}.${t.name} ~${t.rows ?? "?"} rows`,
+          ...t.columns.map((c) => `- ${c.name} ${c.type}${c.nullable ? "" : " NOT NULL"}${c.key ? ` [${c.key}]` : ""}${c.comment ? ` — ${c.comment}` : ""}`),
+          ...t.foreignKeys.map((f) => `FK (${f.columns.join(", ")}) -> ${f.refTable}(${f.refColumns.join(", ")})`),
+        ].join("\n");
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  });
+
+  const runQuery = defineTool({
+    name: "run_query",
+    label: "Run query",
+    description: `Run one read-only SQL statement on a project connection. At most ${agentMaxRows} rows come back. Pass visualize to show the result as a chart too.`,
+    readOnly: true,
+    parameters: Type.Object({
+      connection: connectionArg,
+      database: Type.Optional(Type.String()),
+      sql: Type.String(),
+      visualize: Type.Optional(
+        Type.Object({
+          kind: Type.Union([Type.Literal("bar"), Type.Literal("line"), Type.Literal("area")]),
+          x: Type.String({ description: "Column for the x axis." }),
+          y: Type.Array(Type.String(), { description: "Numeric columns, one series each." }),
+          title: Type.Optional(Type.String()),
+        }),
+      ),
+    }),
+    execute: async ({ connection, database, sql, visualize }, ctx) => {
+      ctx.progress("Running…");
+      try {
+        const data = await projects.query(project(ctx.user), { connection, database, sql }, { maxRows: agentMaxRows });
+        const blocks: UiBlock[] = [resultTable(data)];
+        if (visualize) {
+          const rows = toObjects(data);
+          blocks.unshift(
+            ui.chart({
+              title: visualize.title,
+              kind: visualize.kind,
+              x: { key: visualize.x, label: visualize.x },
+              series: visualize.y.map((k) => ({ key: k, label: k, format: "number" })),
+              data: rows.map((r) => ({ ...r, ...Object.fromEntries(visualize.y.map((k) => [k, Number(r[k])])) })),
+            }),
+          );
+        }
+        return { text: summarize(data), ui: blocks };
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  });
+
+  const proposeModel = defineTool({
+    name: "propose_model_change",
+    label: "Update the semantic model",
+    description:
+      "Save a new version of the semantic model. Send the complete YAML (not a patch) and a one-line summary of what changed. The person reviews and may edit the YAML before it is saved; older versions are kept.",
+    sequential: true,
+    parameters: Type.Object({
+      yaml: Type.String({ description: "The complete new model." }),
+      summary: Type.String({ description: "What changed, in one line. Saved as the version note." }),
+    }),
+    approval: ({ summary }) => ({ title: "Save a new semantic model version", description: summary, risk: "low", edit: [{ name: "yaml", label: "Model (YAML)" }] }),
+    execute: async ({ yaml, summary }, ctx) => {
+      const p = project(ctx.user);
+      const saved = await projects.saveModel(p, yaml, summary);
+      const errors = saved.problems.filter((x) => x.severity === "error");
+      return {
+        text: errors.length
+          ? `Saved as version ${saved.version}, but it has errors so conversations keep using the last valid version:\n${errors.map((e) => `- line ${e.line ?? "?"}: ${e.message}`).join("\n")}`
+          : `Saved as version ${saved.version}.`,
+        ui: [
+          ui.alert(errors.length ? "warning" : "success", errors.length ? `Version ${saved.version} saved with ${errors.length} error(s)` : `Semantic model version ${saved.version} saved`),
+          ui.actions([{ label: "Open the model", kind: "event", event: "open-model", payload: { projectId: p.id, version: saved.version } }]),
+        ],
+      };
+    },
+  });
+
+  /** Model changes with YAML or structure errors go back to the model before anyone is asked. */
+  const modelGuard: Hook = {
+    name: "semantic-model-check",
+    tools: ["propose_model_change"],
+    preToolUse: ({ args, ctx }) => {
+      const p = store.getProject(String(ctx.user.projectId));
+      const { problems } = parseModel(String(args.yaml ?? ""), p?.connections.map((c) => c.alias));
+      if (hasErrors(problems)) {
+        return {
+          decision: "deny",
+          reason: `Fix these before proposing the model:\n${problems
+            .filter((x) => x.severity === "error")
+            .map((x) => `- line ${x.line ?? "?"} (${x.path || "root"}): ${x.message}`)
+            .join("\n")}`,
+        };
+      }
+      return undefined;
+    },
+  };
+
+  /** Runs every widget once so broken SQL is caught before a report is saved. */
+  async function dryRun(p: Project, spec: ReportSpec): Promise<string[]> {
+    const failures: string[] = [];
+    await Promise.all(
+      spec.widgets.map(async (w) => {
+        if (!w.query) return;
+        try {
+          const data = await projects.query(p, { ...w.query, sql: fillParams(w.query.sql, spec.params ?? [], {}) }, { maxRows: 50 });
+          const names = data.fields.map((f) => f.name);
+          const need = w.type === "chart" ? [w.x, ...w.y, ...(w.series ? [w.series] : [])] : w.type === "kpi" ? [w.value, w.compare].filter(Boolean) : [];
+          const missing = need.filter((n) => n && !names.includes(n!));
+          if (missing.length) failures.push(`${w.id}: the query has no column ${missing.join(", ")} (it returns ${names.join(", ") || "nothing"}).`);
+        } catch (error) {
+          failures.push(`${w.id}: ${toDbError(error).message}`);
+        }
+      }),
+    );
+    return failures;
+  }
+
+  const specArg = Type.Object(
+    {
+      title: Type.String(),
+      description: Type.Optional(Type.String()),
+      params: Type.Optional(Type.Array(Type.Any())),
+      widgets: Type.Array(Type.Any(), { description: "Widgets in order, see the report spec in your instructions." }),
+    },
+    { description: "The full report spec." },
+  );
+
+  const reportOutput = (reportId: string, title: string, verb: string, version: number) => ({
+    text: `${verb} report "${title}" (id ${reportId}, version ${version}). It is at /r/${reportId}.`,
+    ui: [
+      ui.alert("success", `${verb} report "${title}"`),
+      ui.actions([
+        { label: "Open report", kind: "event", event: "open-report", payload: { reportId }, tone: "accent" },
+        { label: "Open in a new window", kind: "link", href: `/r/${reportId}` },
+      ]),
+    ],
+  });
+
+  const createReport = defineTool({
+    name: "create_report",
+    label: "Create report",
+    description: "Save a new report: a standalone page of widgets (KPI labels, charts, tables, text) that re-run their queries when opened. Every widget query is run once first; failures come back for you to fix.",
+    sequential: true,
+    parameters: Type.Object({ spec: specArg }),
+    execute: async ({ spec }, ctx) => {
+      const p = project(ctx.user);
+      try {
+        const clean = projects.spec(p, spec);
+        const failures = await dryRun(p, clean);
+        if (failures.length) return { text: `Not saved. Fix these widgets:\n- ${failures.join("\n- ")}`, isError: true };
+        const report = store.createReport(p.id, clean, ctx.sessionId, "Created in a conversation");
+        return reportOutput(report.id, clean.title, "Created", report.version);
+      } catch (error) {
+        if (error instanceof ReportSpecError) return { text: error.message, isError: true };
+        return fail(error);
+      }
+    },
+  });
+
+  const updateReport = defineTool({
+    name: "update_report",
+    label: "Update report",
+    description: "Save a new version of an existing report with the full new spec. Older versions are kept.",
+    sequential: true,
+    parameters: Type.Object({ report_id: Type.String(), spec: specArg, summary: Type.String({ description: "What changed, one line." }) }),
+    execute: async ({ report_id, spec, summary }, ctx) => {
+      const p = project(ctx.user);
+      const existing = store.getReport(report_id);
+      if (!existing || existing.projectId !== p.id) return { text: "No such report in this project.", isError: true };
+      try {
+        const clean = projects.spec(p, spec);
+        const failures = await dryRun(p, clean);
+        if (failures.length) return { text: `Not saved. Fix these widgets:\n- ${failures.join("\n- ")}`, isError: true };
+        const report = store.updateReport(report_id, clean, summary)!;
+        return reportOutput(report.id, clean.title, "Updated", report.version);
+      } catch (error) {
+        if (error instanceof ReportSpecError) return { text: error.message, isError: true };
+        return fail(error);
+      }
+    },
+  });
+
+  const listReports = defineTool({
+    name: "list_reports",
+    label: "List reports",
+    description: "The project's saved reports: id, title, version, widget count.",
+    readOnly: true,
+    parameters: Type.Object({}),
+    execute: (_, ctx) => {
+      const reports = store.listReports(project(ctx.user).id);
+      return reports.length ? reports.map((r) => `${r.id}: "${r.spec.title}" v${r.version}, ${r.spec.widgets.length} widgets`).join("\n") : "No reports yet.";
+    },
+  });
+
+  const getReport = defineTool({
+    name: "get_report",
+    label: "Read report",
+    description: "The full spec of a saved report, to change it with update_report.",
+    readOnly: true,
+    parameters: Type.Object({ report_id: Type.String() }),
+    execute: ({ report_id }, ctx) => {
+      const r = store.getReport(report_id);
+      if (!r || r.projectId !== project(ctx.user).id) return { text: "No such report in this project.", isError: true };
+      return JSON.stringify(r.spec, null, 2);
+    },
+  });
+
+  return {
+    tools: [getModel, listConnections, listTables, describeTable, runQuery, proposeModel, createReport, updateReport, listReports, getReport],
+    hooks: [modelGuard],
+  };
+}
+
+/** The prompt for a project's conversation: base rules, the project and its latest valid model. */
+export function insightsPrompt(store: Store, projectId: string): { prompt: string; modelVersion: number | null } {
+  const p = store.getProject(projectId);
+  if (!p) return { prompt: BASE_PROMPT, modelVersion: null };
+  const model = store.getModelVersion(p.id, undefined, true);
+  const connections = p.connections.map((pc) => {
+    const c = store.getConnection(pc.connectionId);
+    return `- ${pc.alias}: ${c?.name ?? "?"} (${c?.kind ?? "?"}${pc.database ? `, default database ${pc.database}` : ""}${c?.readOnly ? ", read-only" : ""})`;
+  });
+  let modelText = "This project has no valid semantic model yet. Work from the schema and suggest a model with propose_model_change.";
+  if (model) {
+    const parsed = parseModel(model.yaml).model;
+    modelText = `Semantic model, version ${model.version}${parsed ? `\n${modelSummary(parsed)}` : ""}\n\n\`\`\`yaml\n${model.yaml}\n\`\`\``;
+  }
+  return {
+    prompt: `${BASE_PROMPT}\n\n## Project: ${p.name}\n${p.description ? `${p.description}\n` : ""}\nConnections:\n${connections.join("\n") || "- none yet"}\n\n${modelText}`,
+    modelVersion: model?.version ?? null,
+  };
+}
+
+/** The insights assistant: one klymbak agent whose conversations are scoped per project. */
+export function createInsightsAgent(deps: InsightsDeps) {
+  const { store, auth, dataDir, lmStudioUrl, ollamaUrl, defaultModel } = deps;
+  const { tools, hooks } = createInsightsTools(deps);
+  const custom: OpenAICompatibleProviderConfig[] = [];
+  if (lmStudioUrl) custom.push(lmStudio({ baseUrl: lmStudioUrl }));
+  if (ollamaUrl) custom.push(ollama({ baseUrl: ollamaUrl }));
+
+  const recordHook: Hook = {
+    name: "record-conversation",
+    sessionStart: ({ ctx }) => {
+      const projectId = String(ctx.user.projectId ?? "");
+      if (!projectId) return;
+      store.recordConversation(ctx.sessionId, projectId, insightsPrompt(store, projectId).modelVersion);
+    },
+  };
+
+  return createAgentServer({
+    app: {
+      name: "Insights",
+      description: "Ask questions about this project's data. Answers follow the semantic model, and useful answers can become reports.",
+      suggestions: ["What are the key numbers this month?", "How has revenue trended over the last 12 months?", "Which customers buy the most?", "Build me a sales overview report"],
+    },
+    systemPrompt: ({ user }) => insightsPrompt(store, String(user.projectId ?? "")).prompt,
+    models: {
+      custom,
+      default: defaultModel
+        ? [defaultModel]
+        : ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5", "google/gemini-3.8-flash", "openrouter/anthropic/claude-sonnet-5.5"],
+    },
+    tools,
+    hooks: [recordHook, ...hooks],
+    schedules: false,
+    storage: fileStorage(join(dataDir, "insights")),
+    // Each project is its own "user", so a project lists only its own conversations.
+    auth: (request) => {
+      if (!auth.isAuthenticated(request)) return null;
+      const projectId = request.headers.get(PROJECT_HEADER) ?? new URL(request.url).searchParams.get("project");
+      if (!projectId || !store.getProject(projectId)) return null;
+      return { id: `project:${projectId}`, name: "You", roles: ["member"], projectId };
+    },
+  });
+}
+
+function toObjects(data: WidgetData): Record<string, unknown>[] {
+  return data.rows.map((r) => Object.fromEntries(data.fields.map((f, i) => [f.name, r[i]])));
+}
+
+function summarize(data: WidgetData): string {
+  const header = data.fields.map((f) => f.name).join("\t");
+  const lines: string[] = [];
+  let size = 0;
+  for (const row of data.rows) {
+    const line = row.map((v) => (v == null ? "NULL" : String(v).replace(/\s+/g, " ").slice(0, 200))).join("\t");
+    size += line.length;
+    if (size > 12_000) {
+      lines.push(`… ${data.rows.length - lines.length} more rows not shown to you (the person sees them).`);
+      break;
+    }
+    lines.push(line);
+  }
+  return `${data.rows.length} row(s)${data.truncated ? " (cut off at the row limit)" : ""} in ${data.durationMs} ms.\n${header}\n${lines.join("\n")}`;
+}
+
+function resultTable(data: WidgetData) {
+  const keys = data.fields.map((_, i) => `c${i}`);
+  const columns: TableColumn[] = data.fields.map((f, i) => ({
+    key: keys[i]!,
+    label: f.name,
+    align: /int|decimal|float|double|long|short|tiny|newdecimal/.test(f.type) ? "right" : undefined,
+  }));
+  const rows = data.rows.map((r) => Object.fromEntries(r.map((v, i) => [keys[i]!, v])));
+  const sql = data.sql.replace(/\s+/g, " ");
+  return ui.table({ title: sql.length > 80 ? `${sql.slice(0, 77)}…` : sql, columns, rows });
+}

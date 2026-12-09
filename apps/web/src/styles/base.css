@@ -355,3 +355,108 @@ kbd.key {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Segmented control: a small set of mutually exclusive views. */
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+}
+.segmented__item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: calc(var(--control-height-sm) - 2px);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+.segmented__item:hover {
+  color: var(--color-text);
+}
+.segmented__item[aria-selected="true"],
+.segmented__item[aria-pressed="true"] {
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-sm);
+}
+
+/* The klymbak chat, themed with DBober's tokens. */
+.kl-themed .kl-chat {
+  flex: 1;
+  min-height: 0;
+  --kl-font: var(--font-ui);
+  --kl-font-mono: var(--font-mono);
+  --kl-text-size: 13px;
+  --kl-radius: var(--radius-lg);
+  --kl-radius-sm: var(--radius-md);
+  --kl-bg: var(--color-surface);
+  --kl-canvas: var(--color-canvas);
+  --kl-surface: var(--color-surface);
+  --kl-surface-muted: var(--color-surface-muted);
+  --kl-surface-hover: var(--color-surface-hover);
+  --kl-border: var(--color-border);
+  --kl-border-strong: var(--color-border-strong);
+  --kl-text: var(--color-text);
+  --kl-text-muted: var(--color-text-muted);
+  --kl-text-faint: var(--color-text-faint);
+  --kl-accent: var(--color-accent);
+  --kl-accent-hover: var(--color-accent-hover);
+  --kl-accent-soft: var(--color-accent-soft);
+  --kl-accent-text: var(--color-on-accent);
+  --kl-focus: var(--color-focus);
+  --kl-success: var(--color-success);
+  --kl-success-soft: var(--color-success-soft);
+  --kl-warning: var(--color-warning);
+  --kl-warning-soft: var(--color-warning-soft);
+  --kl-danger: var(--color-danger);
+  --kl-danger-soft: var(--color-danger-soft);
+  --kl-info: var(--color-info);
+  --kl-info-soft: var(--color-info-soft);
+}
+
+/* Context menus (shared by the sidebar trees). */
+.ctx-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+}
+.ctx-menu {
+  position: fixed;
+  min-width: 180px;
+  padding: var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md);
+}
+.ctx-menu__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: var(--row-height);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ctx-menu__item:hover,
+.ctx-menu__item:focus-visible {
+  background: var(--color-surface-hover);
+}
+.ctx-menu__item--danger {
+  color: var(--color-danger);
+}

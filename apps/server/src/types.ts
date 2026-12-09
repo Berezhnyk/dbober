@@ -350,3 +350,165 @@ export interface QueueMessage {
   /** The text decoded from base64, when it was valid base64 of UTF-8 text. */
   decoded?: string;
 }
+
+// Projects, semantic models and reports ----------------------------------------------
+
+export interface ProjectConnection {
+  connectionId: string;
+  /** Short name used in the semantic model and in report queries, e.g. "shop". Unique in a project. */
+  alias: string;
+  /** Default database (schema) for MySQL connections. */
+  database: string | null;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string;
+  color: ConnectionColor;
+  connections: ProjectConnection[];
+  /** Latest semantic model version number, 0 when there is none. */
+  modelVersion: number;
+  reportCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectInput {
+  name: string;
+  description?: string;
+  color?: ConnectionColor;
+  connections?: ProjectConnection[];
+}
+
+/** A problem in a semantic model. line/column are 1-based when known. */
+export interface ModelProblem {
+  severity: "error" | "warning";
+  message: string;
+  path: string;
+  line?: number;
+  column?: number;
+}
+
+export interface ModelVersionSummary {
+  version: number;
+  message: string;
+  valid: boolean;
+  errorCount: number;
+  createdAt: string;
+}
+
+export interface ModelVersion extends ModelVersionSummary {
+  projectId: string;
+  yaml: string;
+  problems: ModelProblem[];
+}
+
+export type ValueFormatName = "number" | "integer" | "currency" | "percent" | "text" | "date";
+
+export interface ReportQuery {
+  /** Project connection alias (or connection id). */
+  connection: string;
+  database?: string;
+  /** One read-only statement. {{param}} placeholders are filled from report parameters. */
+  sql: string;
+}
+
+export interface ReportParam {
+  name: string;
+  label?: string;
+  type: "date" | "text" | "number" | "select";
+  default?: string;
+  options?: string[];
+}
+
+interface WidgetBase {
+  id: string;
+  title?: string;
+  /** Grid columns out of 12. */
+  width?: number;
+  query?: ReportQuery;
+}
+
+export interface TextWidget extends WidgetBase {
+  type: "text";
+  /** Markdown. {{column}} placeholders take values from the first row of the query, if any. */
+  markdown: string;
+}
+
+export interface KpiWidget extends WidgetBase {
+  type: "kpi";
+  query: ReportQuery;
+  /** Column with the value; the first column when omitted. */
+  value?: string;
+  /** Column with a value to compare against (e.g. last period). */
+  compare?: string;
+  compareLabel?: string;
+  format?: ValueFormatName;
+  currency?: string;
+  /** True when a lower value is better (refunds, churn). */
+  invert?: boolean;
+}
+
+export interface ChartWidget extends WidgetBase {
+  type: "chart";
+  query: ReportQuery;
+  kind: "line" | "bar" | "area" | "pie" | "donut";
+  /** Category or time column. */
+  x: string;
+  /** One or more numeric columns. */
+  y: string[];
+  /** Long-format data: a column whose values become series (with a single y). */
+  series?: string;
+  stacked?: boolean;
+  horizontal?: boolean;
+  format?: ValueFormatName;
+  currency?: string;
+}
+
+export interface TableWidget extends WidgetBase {
+  type: "table";
+  query: ReportQuery;
+  pageSize?: number;
+}
+
+export type ReportWidget = TextWidget | KpiWidget | ChartWidget | TableWidget;
+
+export interface ReportSpec {
+  title: string;
+  description?: string;
+  params?: ReportParam[];
+  widgets: ReportWidget[];
+}
+
+export interface Report {
+  id: string;
+  projectId: string;
+  version: number;
+  spec: ReportSpec;
+  /** The conversation that created it, if any. */
+  sessionId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReportVersionSummary {
+  version: number;
+  message: string;
+  createdAt: string;
+}
+
+export interface WidgetData {
+  fields: ResultField[];
+  rows: unknown[][];
+  truncated: boolean;
+  durationMs: number;
+  sql: string;
+}
+
+export interface ConversationMeta {
+  sessionId: string;
+  projectId: string;
+  modelVersion: number | null;
+  createdAt: string;
+}

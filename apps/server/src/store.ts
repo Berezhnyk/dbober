@@ -2,7 +2,24 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { SecretBox } from "./crypto.ts";
-import type { AzureStorageOptions, Connection, ConnectionInput, HistoryEntry, SavedQuery, SslOptions } from "./types.ts";
+import type {
+  AzureStorageOptions,
+  Connection,
+  ConnectionInput,
+  ConversationMeta,
+  HistoryEntry,
+  ModelProblem,
+  ModelVersion,
+  ModelVersionSummary,
+  Project,
+  ProjectConnection,
+  ProjectInput,
+  Report,
+  ReportSpec,
+  ReportVersionSummary,
+  SavedQuery,
+  SslOptions,
+} from "./types.ts";
 
 type Row = Record<string, unknown>;
 
@@ -39,6 +56,56 @@ CREATE TABLE IF NOT EXISTS saved_queries (
   sql TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT 'none',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS project_connections (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  connection_id TEXT NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+  alias TEXT NOT NULL,
+  database TEXT,
+  position INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (project_id, connection_id),
+  UNIQUE (project_id, alias)
+);
+CREATE TABLE IF NOT EXISTS model_versions (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  yaml TEXT NOT NULL,
+  message TEXT NOT NULL DEFAULT '',
+  valid INTEGER NOT NULL,
+  problems TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, version)
+);
+CREATE TABLE IF NOT EXISTS reports (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  spec TEXT NOT NULL,
+  session_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS report_versions (
+  report_id TEXT NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  spec TEXT NOT NULL,
+  message TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (report_id, version)
+);
+CREATE TABLE IF NOT EXISTS conversations (
+  session_id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  model_version INTEGER,
+  created_at TEXT NOT NULL
 );
 `;
 
@@ -201,6 +268,189 @@ export class Store {
   deleteSavedQuery(id: string): boolean {
     return Number(this.db.prepare("DELETE FROM saved_queries WHERE id = ?").run(id).changes) > 0;
   }
+
+  // Projects ----------------------------------------------------------------
+
+  listProjects(): Project[] {
+    return (this.db.prepare("SELECT * FROM projects ORDER BY name COLLATE NOCASE").all() as Row[]).map((r) => this.toProject(r));
+  }
+
+  getProject(id: string): Project | undefined {
+    const row = this.db.prepare("SELECT * FROM projects WHERE id = ?").get(id) as Row | undefined;
+    return row ? this.toProject(row) : undefined;
+  }
+
+  createProject(input: ProjectInput): Project {
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    this.db
+      .prepare("INSERT INTO projects (id, name, description, color, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(id, input.name, input.description ?? "", input.color ?? "none", now, now);
+    if (input.connections) this.setProjectConnections(id, input.connections);
+    return this.getProject(id)!;
+  }
+
+  updateProject(id: string, input: ProjectInput): Project | undefined {
+    if (!this.getProject(id)) return undefined;
+    this.db
+      .prepare("UPDATE projects SET name = ?, description = ?, color = ?, updated_at = ? WHERE id = ?")
+      .run(input.name, input.description ?? "", input.color ?? "none", new Date().toISOString(), id);
+    if (input.connections) this.setProjectConnections(id, input.connections);
+    return this.getProject(id);
+  }
+
+  setProjectConnections(id: string, connections: ProjectConnection[]) {
+    this.db.exec("BEGIN");
+    try {
+      this.db.prepare("DELETE FROM project_connections WHERE project_id = ?").run(id);
+      const insert = this.db.prepare("INSERT INTO project_connections (project_id, connection_id, alias, database, position) VALUES (?, ?, ?, ?, ?)");
+      connections.forEach((c, i) => insert.run(id, c.connectionId, c.alias, c.database || null, i));
+      this.db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(new Date().toISOString(), id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  deleteProject(id: string): boolean {
+    return Number(this.db.prepare("DELETE FROM projects WHERE id = ?").run(id).changes) > 0;
+  }
+
+  private toProject(r: Row): Project {
+    const id = String(r.id);
+    const connections = (this.db.prepare("SELECT * FROM project_connections WHERE project_id = ? ORDER BY position, alias").all(id) as Row[]).map((c) => ({
+      connectionId: String(c.connection_id),
+      alias: String(c.alias),
+      database: (c.database as string | null) ?? null,
+    }));
+    const version = this.db.prepare("SELECT MAX(version) AS v FROM model_versions WHERE project_id = ?").get(id) as Row;
+    const reports = this.db.prepare("SELECT COUNT(*) AS n FROM reports WHERE project_id = ?").get(id) as Row;
+    return {
+      id,
+      name: String(r.name),
+      description: String(r.description ?? ""),
+      color: (r.color as Project["color"]) ?? "none",
+      connections,
+      modelVersion: Number(version.v ?? 0),
+      reportCount: Number(reports.n ?? 0),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  // Semantic model versions -------------------------------------------------
+
+  /** Saves a new version; versions are never overwritten. */
+  addModelVersion(projectId: string, yaml: string, message: string, problems: ModelProblem[]): ModelVersion {
+    const valid = !problems.some((p) => p.severity === "error");
+    const next = Number((this.db.prepare("SELECT MAX(version) AS v FROM model_versions WHERE project_id = ?").get(projectId) as Row).v ?? 0) + 1;
+    this.db
+      .prepare("INSERT INTO model_versions (project_id, version, yaml, message, valid, problems, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(projectId, next, yaml, message, valid ? 1 : 0, JSON.stringify(problems), new Date().toISOString());
+    this.db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(new Date().toISOString(), projectId);
+    return this.getModelVersion(projectId, next)!;
+  }
+
+  listModelVersions(projectId: string): ModelVersionSummary[] {
+    return (this.db.prepare("SELECT version, message, valid, problems, created_at FROM model_versions WHERE project_id = ? ORDER BY version DESC").all(projectId) as Row[]).map(
+      (r) => ({
+        version: Number(r.version),
+        message: String(r.message),
+        valid: Number(r.valid) === 1,
+        errorCount: (JSON.parse(String(r.problems)) as ModelProblem[]).filter((p) => p.severity === "error").length,
+        createdAt: String(r.created_at),
+      }),
+    );
+  }
+
+  /** A version, or the latest one when version is omitted. `validOnly` picks the latest valid one. */
+  getModelVersion(projectId: string, version?: number, validOnly = false): ModelVersion | undefined {
+    const row = (
+      version != null
+        ? this.db.prepare("SELECT * FROM model_versions WHERE project_id = ? AND version = ?").get(projectId, version)
+        : this.db.prepare(`SELECT * FROM model_versions WHERE project_id = ? ${validOnly ? "AND valid = 1" : ""} ORDER BY version DESC LIMIT 1`).get(projectId)
+    ) as Row | undefined;
+    if (!row) return undefined;
+    const problems = JSON.parse(String(row.problems)) as ModelProblem[];
+    return {
+      projectId,
+      version: Number(row.version),
+      yaml: String(row.yaml),
+      message: String(row.message),
+      valid: Number(row.valid) === 1,
+      errorCount: problems.filter((p) => p.severity === "error").length,
+      problems,
+      createdAt: String(row.created_at),
+    };
+  }
+
+  // Reports -----------------------------------------------------------------
+
+  listReports(projectId: string): Report[] {
+    return (this.db.prepare("SELECT * FROM reports WHERE project_id = ? ORDER BY updated_at DESC").all(projectId) as Row[]).map(toReport);
+  }
+
+  getReport(id: string): Report | undefined {
+    const row = this.db.prepare("SELECT * FROM reports WHERE id = ?").get(id) as Row | undefined;
+    return row ? toReport(row) : undefined;
+  }
+
+  createReport(projectId: string, spec: ReportSpec, sessionId: string | null, message = "Created"): Report {
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    const json = JSON.stringify(spec);
+    this.db.prepare("INSERT INTO reports (id, project_id, version, spec, session_id, created_at, updated_at) VALUES (?, ?, 1, ?, ?, ?, ?)").run(id, projectId, json, sessionId, now, now);
+    this.db.prepare("INSERT INTO report_versions (report_id, version, spec, message, created_at) VALUES (?, 1, ?, ?, ?)").run(id, json, message, now);
+    return this.getReport(id)!;
+  }
+
+  /** Saves a new version of a report. */
+  updateReport(id: string, spec: ReportSpec, message = ""): Report | undefined {
+    const current = this.getReport(id);
+    if (!current) return undefined;
+    const now = new Date().toISOString();
+    const json = JSON.stringify(spec);
+    const version = current.version + 1;
+    this.db.prepare("UPDATE reports SET version = ?, spec = ?, updated_at = ? WHERE id = ?").run(version, json, now, id);
+    this.db.prepare("INSERT INTO report_versions (report_id, version, spec, message, created_at) VALUES (?, ?, ?, ?, ?)").run(id, version, json, message, now);
+    return this.getReport(id);
+  }
+
+  listReportVersions(id: string): ReportVersionSummary[] {
+    return (this.db.prepare("SELECT version, message, created_at FROM report_versions WHERE report_id = ? ORDER BY version DESC").all(id) as Row[]).map((r) => ({
+      version: Number(r.version),
+      message: String(r.message),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  getReportVersion(id: string, version: number): ReportSpec | undefined {
+    const row = this.db.prepare("SELECT spec FROM report_versions WHERE report_id = ? AND version = ?").get(id, version) as Row | undefined;
+    return row ? (JSON.parse(String(row.spec)) as ReportSpec) : undefined;
+  }
+
+  deleteReport(id: string): boolean {
+    return Number(this.db.prepare("DELETE FROM reports WHERE id = ?").run(id).changes) > 0;
+  }
+
+  // Conversations -----------------------------------------------------------
+
+  /** Records which project and model version a conversation started with. Keeps the first record. */
+  recordConversation(sessionId: string, projectId: string, modelVersion: number | null) {
+    this.db
+      .prepare("INSERT OR IGNORE INTO conversations (session_id, project_id, model_version, created_at) VALUES (?, ?, ?, ?)")
+      .run(sessionId, projectId, modelVersion, new Date().toISOString());
+  }
+
+  listConversations(projectId: string): ConversationMeta[] {
+    return (this.db.prepare("SELECT * FROM conversations WHERE project_id = ? ORDER BY created_at DESC").all(projectId) as Row[]).map((r) => ({
+      sessionId: String(r.session_id),
+      projectId: String(r.project_id),
+      modelVersion: r.model_version == null ? null : Number(r.model_version),
+      createdAt: String(r.created_at),
+    }));
+  }
 }
 
 function toConnection(r: Row): Connection {
@@ -228,6 +478,18 @@ function toSaved(r: Row): SavedQuery {
     connectionId: (r.connection_id as string | null) ?? null,
     name: String(r.name),
     sql: String(r.sql),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+function toReport(r: Row): Report {
+  return {
+    id: String(r.id),
+    projectId: String(r.project_id),
+    version: Number(r.version),
+    spec: JSON.parse(String(r.spec)) as ReportSpec,
+    sessionId: (r.session_id as string | null) ?? null,
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };

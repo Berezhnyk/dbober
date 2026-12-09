@@ -5,12 +5,15 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { secureHeaders } from "hono/secure-headers";
 import { createAgent } from "./agent.ts";
+import { createInsightsAgent } from "./agent-insights.ts";
 import { AzureStorageService } from "./azure.ts";
 import { PasswordAuth } from "./auth.ts";
 import { config } from "./config.ts";
 import { SecretBox } from "./crypto.ts";
 import { MySqlService } from "./mysql.ts";
+import { ProjectService } from "./projects.ts";
 import { createApi } from "./routes.ts";
+import { createProjectsApi } from "./routes-projects.ts";
 import { Store } from "./store.ts";
 import type { AppInfo } from "./types.ts";
 
@@ -21,6 +24,8 @@ const db = new MySqlService(store);
 const azure = new AzureStorageService(store);
 const auth = new PasswordAuth(config.password);
 const agent = createAgent({ store, db, azure, auth, ...config });
+const projects = new ProjectService(store, db, { maxRows: config.maxRows, queryTimeoutMs: config.queryTimeoutMs });
+const insights = createInsightsAgent({ store, db, projects, auth, ...config });
 
 const app = new Hono();
 app.use("*", secureHeaders({ crossOriginEmbedderPolicy: false, contentSecurityPolicy: undefined }));
@@ -52,11 +57,13 @@ app.post("/api/auth/logout", (c) => {
 
 // The agent checks the session itself through its auth option.
 app.route("/api/agent", agent.app);
+app.route("/api/insights", insights.app);
 
 app.use("/api/*", async (c, next) => {
   if (!auth.isAuthenticated(c)) return c.json({ error: "Sign in first.", code: "unauthorized" }, 401);
   await next();
 });
+app.route("/api", createProjectsApi({ store, projects }));
 app.route("/api", createApi({ store, db, azure, maxRows: config.maxRows, queryTimeoutMs: config.queryTimeoutMs }));
 
 // The built web UI, served from the same origin.
@@ -70,6 +77,7 @@ if (existsSync(config.webDist)) {
 }
 
 await agent.start();
+await insights.start();
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, () => {
   console.log(`DBober ${VERSION} on http://localhost:${config.port}${auth.enabled ? " (password required)" : ""}`);
 });
@@ -78,6 +86,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, async () => {
     server.close();
     await agent.stop().catch(() => {});
+    await insights.stop().catch(() => {});
     await db.closeAll();
     store.close();
     process.exit(0);

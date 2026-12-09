@@ -1,6 +1,7 @@
 # docker compose up -d                    DBober on http://localhost:8080
-# docker compose --profile demo up -d     ...plus a sample MySQL with a "shop" database,
-#                                         and Azurite (the Azure Storage emulator) with sample tables, blobs and queues
+# docker compose --profile demo up -d     ...plus a sample MySQL with a "shop" database (and a "Shop analytics"
+#                                         project with a semantic model and a report), and Azurite (the Azure
+#                                         Storage emulator) with sample tables, blobs and queues
 name: dbober
 
 services:
@@ -60,6 +61,24 @@ services:
     environment:
       AZURITE_HOST: azurite
     command: ["node", "--disable-warning=ExperimentalWarning", "scripts/seed-azurite.ts"]
+
+  # Adds the "Shop analytics" project (connection, semantic model, report) once, then exits.
+  demo-seed:
+    image: dbober:latest
+    profiles: ["demo"]
+    depends_on:
+      dbober:
+        condition: service_started
+      mysql-demo:
+        condition: service_healthy
+    restart: "no"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DBOBER_URL: http://dbober:8080
+      DEMO_MYSQL_ROOT_PASSWORD: ${DEMO_MYSQL_ROOT_PASSWORD:-dbober}
+    command: ["node", "--disable-warning=ExperimentalWarning", "scripts/seed-demo-project.ts"]
 
 volumes:
   dbober-data:

@@ -1,0 +1,141 @@
+{
+  "title": "Sales overview",
+  "description": "Revenue, orders and customers for the outdoor shop. Change the start date to look at another period.",
+  "params": [
+    {
+      "name": "start",
+      "label": "From",
+      "type": "date",
+      "default": "2026-01-01"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "revenue",
+      "type": "kpi",
+      "title": "Revenue",
+      "width": 3,
+      "format": "currency",
+      "currency": "USD",
+      "value": "revenue",
+      "query": {
+        "connection": "shop",
+        "sql": "SELECT SUM(total) AS revenue FROM orders WHERE placed_at >= {{start}} AND status NOT IN ('cancelled','refunded')"
+      }
+    },
+    {
+      "id": "orders",
+      "type": "kpi",
+      "title": "Orders, last 30 days",
+      "width": 3,
+      "format": "integer",
+      "query": {
+        "connection": "shop",
+        "sql": "SELECT SUM(placed_at >= NOW() - INTERVAL 30 DAY) AS orders, SUM(placed_at < NOW() - INTERVAL 30 DAY AND placed_at >= NOW() - INTERVAL 60 DAY) AS previous FROM orders"
+      },
+      "value": "orders",
+      "compare": "previous",
+      "compareLabel": "vs the 30 days before"
+    },
+    {
+      "id": "aov",
+      "type": "kpi",
+      "title": "Average order value",
+      "width": 3,
+      "format": "currency",
+      "currency": "USD",
+      "query": {
+        "connection": "shop",
+        "sql": "SELECT SUM(total) / NULLIF(COUNT(*), 0) AS aov FROM orders WHERE placed_at >= {{start}} AND status NOT IN ('cancelled','refunded')"
+      }
+    },
+    {
+      "id": "cancellations",
+      "type": "kpi",
+      "title": "Cancellation rate",
+      "width": 3,
+      "format": "percent",
+      "invert": true,
+      "value": "rate",
+      "compare": "previous",
+      "compareLabel": "before",
+      "query": {
+        "connection": "shop",
+        "sql": "SELECT AVG(CASE WHEN placed_at >= {{start}} THEN status = 'cancelled' END) AS rate, AVG(CASE WHEN placed_at < {{start}} THEN status = 'cancelled' END) AS previous FROM orders"
+      }
+    },
+    {
+      "id": "trend",
+      "type": "chart",
+      "kind": "line",
+      "title": "Revenue by month",
+      "width": 8,
+      "x": "month",
+      "y": [
+        "revenue"
+      ],
+      "format": "currency",
+      "currency": "USD",
+      "query": {
+        "connection": "shop",
+        "sql": "SELECT DATE_FORMAT(placed_at, '%Y-%m') AS month, SUM(total) AS revenue FROM orders WHERE status NOT IN ('cancelled','refunded') GROUP BY month ORDER BY month"
+      }
+    },
+    {
+      "id": "status",
+      "type": "chart",
+      "kind": "donut",
+      "title": "Orders by status",
+      "width": 4,
+      "x": "status",
+      "y": [
+        "orders"
+      ],
+      "format": "integer",
+      "query": {
+        "connection": "shop",
+        "sql": "SELECT status, COUNT(*) AS orders FROM orders WHERE placed_at >= {{start}} GROUP BY status ORDER BY orders DESC"
+      }
+    },
+    {
+      "id": "countries",
+      "type": "chart",
+      "kind": "bar",
+      "title": "Revenue by country and quarter",
+      "width": 7,
+      "x": "quarter",
+      "y": [
+        "revenue"
+      ],
+      "series": "country",
+      "stacked": true,
+      "format": "currency",
+      "currency": "USD",
+      "query": {
+        "connection": "shop",
+        "sql": "SELECT CONCAT(YEAR(o.placed_at), '-Q', QUARTER(o.placed_at)) AS quarter, c.country, SUM(o.total) AS revenue FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status NOT IN ('cancelled','refunded') GROUP BY quarter, c.country ORDER BY quarter, c.country"
+      }
+    },
+    {
+      "id": "note",
+      "type": "text",
+      "title": "Notes",
+      "width": 5,
+      "markdown": "Since **{{start}}** the shop took **{{orders}}** orders from **{{customers}}** customers.\n\n- Revenue leaves out cancelled and refunded orders (see the semantic model).\n- Change *From* above to compare periods.",
+      "query": {
+        "connection": "shop",
+        "sql": "SELECT COUNT(*) AS orders, COUNT(DISTINCT customer_id) AS customers FROM orders WHERE placed_at >= {{start}}"
+      }
+    },
+    {
+      "id": "top",
+      "type": "table",
+      "title": "Top products",
+      "pageSize": 10,
+      "query": {
+        "connection": "shop",
+        "sql": "SELECT p.name AS product, cat.name AS category, SUM(i.quantity) AS units, SUM(i.quantity * i.unit_price) AS revenue FROM order_items i JOIN orders o ON o.id = i.order_id JOIN products p ON p.id = i.product_id JOIN categories cat ON cat.id = p.category_id WHERE o.placed_at >= {{start}} AND o.status NOT IN ('cancelled','refunded') GROUP BY p.id, p.name, cat.name ORDER BY revenue DESC"
+      }
+    }
+  ]
+}

@@ -25,6 +25,7 @@ All values live in [`apps/web/src/styles/tokens.css`](../apps/web/src/styles/tok
 | Semantic | `--color-success`, `-warning`, `-danger`, `-info` with `-soft` | Soft variants for notices and badges |
 | Data | `--color-null`, `--color-number`, `--color-key`, `--color-edited`, `--color-new-row`, `--color-deleted-row` | NULL is italic and muted; numbers right-aligned in tabular figures |
 | Tags | `--tag-green`, `-blue`, `-violet`, `-amber`, `-red` | Set through `data-color` on any element, read as `--tag` |
+| Charts | `--chart-1` … `--chart-8` | Categorical series in fixed order (blue, orange, aqua, yellow, magenta, green, violet, red), stepped separately for dark. Checked for colour-blind separation (adjacent CVD ΔE ≥ 10) against both surfaces; slots 2–5 sit under 3:1 on white, so every chart has a table view |
 | Syntax | `--syntax-keyword`, `-string`, `-number`, `-comment`, `-operator`, `-type` | Shared by CodeMirror's highlight style |
 | Motion | `--duration-fast` 100ms, `--duration-base` 160ms, `--ease` | Turned off under `prefers-reduced-motion` |
 
@@ -53,7 +54,16 @@ Shared classes live in [`base.css`](../apps/web/src/styles/base.css); larger pie
 | `AzurePane` | header for Azure table, container and queue tabs: icon, name, kind badge, account, read-only badge, actions slot | `h2` title |
 | `EntityPanel` | existing, new; read-only; changed properties outlined in `--color-edited` | Every input labelled with its property name |
 | Blob browser | folders, blobs, drop target while dragging; detail panel with text/JSON/image preview | Rows are buttons; breadcrumb uses `aria-current` |
+| `.segmented` | items with `aria-selected` (tabs) or `aria-pressed` (toggles) | Sidebar switch, project sections, widget type |
+| `ProjectList` | project, sections (model, conversations, reports), reports; empty state | `role="tree"`; menu button and right-click |
+| `ModelEditor` | editor; problems list; version side panel with Changes (line diff) or YAML | Problems are buttons that jump to their line; lint marks on lines |
+| `ReportView` | view, edit (dashed widgets, parameters editor), old version (warning notice); in a tab or standalone | Filters are labelled fields; print styles hide controls |
+| `ReportWidget` | KPI (delta in success/danger soft, arrow + percent), chart (with table toggle), table (paged), text; loading skeleton, error | `section` labelled by title; chart has `role="img"` and a data table view |
 | Queue view | peeked messages; base64 decoded or as stored; dequeue count ≥ 5 shown as a warning badge | Rows focusable, Enter opens |
+
+## Charts
+
+Report charts use ECharts, styled from the tokens: series take `--chart-*` in order and keep their colour when filters change; one value axis (never two); 2px lines with 8px markers when there are 24 points or fewer; bars with 4px rounded data ends and a surface gap between stacked segments; recessive grid lines in `--color-border`; a legend whenever there are two or more series; tooltips on hover (crosshair on line and area). Long data folds into "Other" past eight series. Numbers use the widget's format with compact axis labels ($12K).
 
 ## Patterns
 

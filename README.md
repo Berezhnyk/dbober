@@ -7,8 +7,10 @@ A lightweight web client for MySQL and Azure Storage, with an AI assistant built
 - **Query**: a CodeMirror editor with MySQL highlighting and schema autocomplete, multiple result sets, cancel, history, saved queries, CSV/JSON export.
 - **Relations**: an ER diagram of each database from its foreign keys, with focus on one table and its neighbours.
 - **Azure Storage**: connect with a connection string, an account key, a SAS token or Microsoft Entra ID. Browse and edit **Tables** (OData filters, typed properties), **Blobs** (folders, preview, upload, download) and **Queues** (peek, send, dequeue, clear).
+- **Projects**: group connections into a project, describe what the data means in a versioned YAML **semantic model**, ask questions in project **conversations**, and keep the answers as **reports**: standalone pages of KPI labels, charts, tables and text that re-run their queries when opened.
 - **Assistant**: [klymbak](https://github.com/klymbak/klymbak) runs an agent with database tools. It reads your schema, writes and explains queries, fixes failing ones, and can change data, but every change waits for you to approve the exact SQL (which you can edit first). It never writes to read-only connections.
 
+![A report made of KPI labels and charts](docs/screenshots/project-report.png)
 ![Query editor, dark theme](docs/screenshots/query-dark.png)
 ![Relations diagram](docs/screenshots/relations.png)
 ![An Azure table with the entity editor](docs/screenshots/azure-table.png)
@@ -27,11 +29,68 @@ To try it against sample data, start the demo MySQL too:
 docker compose --profile demo up -d --build
 ```
 
-Then add a connection with host `mysql-demo`, port `3306`, user `root`, password `dbober` (or user `reader` / `reader` for a read-only one). The `shop` database has customers, products, orders, reviews and a view.
+This also adds a **Shop analytics** project with a semantic model and a sales report (see Projects in the sidebar). For your own connection, add one with host `mysql-demo`, port `3306`, user `root`, password `dbober` (or user `reader` / `reader` for a read-only one). The `shop` database has customers, products, orders, reviews and a view.
 
 A MySQL on your own machine is reachable from the container as `host.docker.internal`.
 
 The demo profile also starts [Azurite](https://github.com/Azure/Azurite), the Azure Storage emulator, and fills it with sample tables (`Customers`, `Devices`), blob containers (`invoices`, `assets`) and queues (`orders-to-ship`, `emails`). Add an **Azure Storage** connection, choose **Connection string** and press **Fill in Azurite** (host `azurite`).
+
+## Projects, semantic models and reports
+
+Switch the sidebar to **Projects** and press **+**. A project groups saved connections; each one gets an **alias** (such as `shop`) that the semantic model, conversations and reports use to refer to it, and optionally a default database.
+
+### Semantic model
+
+Each project has one semantic model, written in YAML. It tells the assistant what the data means, so "revenue" is computed the way your team defines it:
+
+```yaml
+version: 1
+name: Shop analytics
+entities:
+  orders:
+    connection: shop            # a project alias
+    table: orders               # or database.table
+    description: One row per order
+    primary_key: id
+    dimensions:
+      - { name: status, column: status, type: string }
+      - { name: placed_at, column: placed_at, type: time }
+    measures:
+      - { name: revenue, sql: "SUM(CASE WHEN status NOT IN ('cancelled','refunded') THEN total END)", format: currency }
+      - { name: order_count, sql: COUNT(*) }
+    joins:
+      - { entity: customers, on: orders.customer_id = customers.id, type: many_to_one }
+metrics:
+  - { name: average_order_value, sql: revenue / NULLIF(order_count, 0), format: currency }
+glossary:
+  - { term: active customer, definition: Ordered in the last 90 days }
+```
+
+The full sample is [demo/projects/shop-model.yaml](demo/projects/shop-model.yaml). **Draft from schema** writes a first version from the project's tables, columns and foreign keys.
+
+- The editor checks the YAML as you type (structure, unknown aliases, duplicate names, joins to missing entities) and **Check against database** also verifies tables and columns on the live schema. Problems are marked on their lines.
+- **Every save is a new version** with an optional note; nothing is overwritten. Open an older version to see its changes against the editor, or restore it (which saves it as a new version).
+- A version with errors can still be saved as a draft, but conversations keep using the **latest valid** version. Each conversation remembers the version it started with.
+
+### Conversations
+
+Each project has its own conversations with the insights assistant (klymbak). It gets the project's latest valid semantic model, uses its measures, metrics and glossary, and runs **read-only** SQL on the project's connections only. It can chart results inline, propose a new model version (you review and can edit the YAML before it is saved), and create or update reports. Conversations need a model key, as for the assistant.
+
+### Reports
+
+A report is a page of widgets, each backed by one read-only query on a project connection:
+
+| Widget | Shows |
+| --- | --- |
+| KPI label | One value, formatted as a number, currency or percent, optionally compared with another (▲ 12% vs last month) |
+| Chart | Line, bar (stacked or horizontal), area, pie or donut, from a query's columns; a series column splits long data into series |
+| Table | The query's rows, paged |
+| Text | Markdown, with `{{column}}` values from its query |
+
+Reports can have **parameters** (dates, text, numbers or a list) used in queries as `{{name}}`; viewers change them in a filter bar and the values are escaped. Reports store queries, not data, so they are always current. Every edit, by hand or by the assistant, is a new **version** you can view and restore. Open a report in a tab, or on its own page at `/r/<id>` (behind the same password as the app; it prints cleanly to PDF). The sample report is [demo/projects/shop-report.json](demo/projects/shop-report.json).
+
+![The semantic model editor comparing two versions](docs/screenshots/project-model-diff.png)
+![A report on its own page, dark theme](docs/screenshots/report-standalone-dark.png)
 
 ## Azure Storage
 
@@ -52,7 +111,7 @@ Keys, SAS tokens, connection strings and client secrets are encrypted like MySQL
 
 Editing entities sends only the properties you changed (a merge), so the others keep their exact types. Removing or renaming a property replaces the whole entity; Azure doesn't report the type of whole-valued `Double`s, so they show as `Int32` and the editor asks you to check them first.
 
-Everything DBober stores (connections, history, saved queries, the encryption key and assistant chats) lives in the `dbober-data` volume, so it survives restarts and upgrades.
+Everything DBober stores (connections, history, saved queries, projects, semantic model versions, reports, the encryption key and assistant chats) lives in the `dbober-data` volume, so it survives restarts and upgrades.
 
 ### Settings
 
@@ -84,6 +143,16 @@ The assistant sees what you have open (connection, database, table, or the SQL i
 
 Query results go to your screen as tables; the model reads a compact text version. "Explain", "Fix with AI" and "Ask AI" buttons around the app send it the right context.
 
+Project conversations use a second agent, mounted at `/api/insights`, whose tools only reach the project's own connections:
+
+| Tool | Approval |
+| --- | --- |
+| `get_semantic_model`, `list_project_connections`, `list_tables`, `describe_table` | No |
+| `run_query`: one read-only statement on a project connection, optionally drawn as a chart | No |
+| `create_report`, `update_report`: run every widget query once, then save (a new version for updates) | No; refused with the failing widgets when a query does not run |
+| `list_reports`, `get_report` | No |
+| `propose_model_change`: saves a new semantic model version | Always, with the YAML editable on the card; refused before you are asked when the YAML has errors |
+
 ## Development
 
 Requirements: Node 22.19+ and pnpm 10.
@@ -94,14 +163,16 @@ pnpm dev        # API on :8080 (node --watch), UI on :5173 with a proxy to the A
 pnpm test       # unit tests; set DBOBER_TEST_MYSQL=root:dbober@127.0.0.1:3307 to also run the MySQL tests,
                 # and DBOBER_TEST_AZURITE=127.0.0.1 for the Azure Storage tests (start Azurite with
                 # `cd apps/server && npx azurite --inMemoryPersistence`, seed it with `node scripts/seed-azurite.ts`)
+node apps/server/scripts/seed-demo-project.ts   # add the sample project to a running DBober
+                # (DBOBER_URL, DEMO_MYSQL_HOST, DEMO_MYSQL_PORT, DEMO_MYSQL_ROOT_PASSWORD)
 pnpm typecheck
 pnpm build      # the web UI into apps/web/dist, which the API serves
 ```
 
 ```
 apps/server   Node 22 + Hono API, mysql2, the Azure Storage SDKs, SQLite (node:sqlite) for DBober's own data, the klymbak agent
-apps/web      Vue 3 + Vite UI: CodeMirror 6, Vue Flow + dagre, @klymbak/vue
-demo/         the sample "shop" schema for the demo MySQL
+apps/web      Vue 3 + Vite UI: CodeMirror 6, Vue Flow + dagre, ECharts, @klymbak/vue
+demo/         the sample "shop" schema for the demo MySQL, and the sample project's model and report
 docs/         the design system
 ```
 

@@ -92,6 +92,17 @@
   --tag-amber: #d38b07;
   --tag-red: #d63a3a;
 
+  /* Charts: categorical series in fixed order (validated for colour-blind separation on the light surface).
+     Slots 2-5 sit under 3:1 against white, so report charts always offer a data table view. */
+  --chart-1: #257de0;
+  --chart-2: #f47230;
+  --chart-3: #00b894;
+  --chart-4: #f2a600;
+  --chart-5: #ee7fac;
+  --chart-6: #008a17;
+  --chart-7: #6a4ce2;
+  --chart-8: #ec4647;
+
   /* SQL syntax */
   --syntax-keyword: #8a2fc9;
   --syntax-string: #1d7a43;
@@ -142,6 +153,15 @@
   --tag-violet: #a17cf2;
   --tag-amber: #f0ad2a;
   --tag-red: #f06464;
+
+  --chart-1: #338ced;
+  --chart-2: #e76624;
+  --chart-3: #00a888;
+  --chart-4: #d28e05;
+  --chart-5: #e24d8b;
+  --chart-6: #0aac23;
+  --chart-7: #9887ef;
+  --chart-8: #eb6263;
 
   --syntax-keyword: #c792ea;
   --syntax-string: #9ad08a;

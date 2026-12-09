@@ -1,0 +1,125 @@
+import { Hono } from "hono";
+import { DbError, errorBody, toDbError } from "./mysql.ts";
+import type { ProjectService } from "./projects.ts";
+import { ReportSpecError } from "./reports.ts";
+import type { Store } from "./store.ts";
+import type { ReportSpec } from "./types.ts";
+
+/** Projects, semantic model versions and reports. Mounted under /api. */
+export function createProjectsApi({ store, projects }: { store: Store; projects: ProjectService }) {
+  const api = new Hono();
+
+  api.onError((error, c) => {
+    if (error instanceof SyntaxError) return c.json({ error: "The request body is not valid JSON." }, 400);
+    if (error instanceof ReportSpecError) return c.json({ error: error.message, code: "invalid_report" }, 400);
+    const e = error instanceof DbError ? error : toDbError(error);
+    if (!(error instanceof DbError) && !(error as { sqlMessage?: string }).sqlMessage) console.error(error);
+    return c.json(errorBody(e), e.status as 400);
+  });
+
+  const report = (id: string) => {
+    const r = store.getReport(id);
+    if (!r) throw new DbError("Report not found", { status: 404, code: "not_found" });
+    return r;
+  };
+
+  // Projects ------------------------------------------------------------------------
+
+  api.get("/projects", (c) => c.json(store.listProjects()));
+
+  api.post("/projects", async (c) => c.json(store.createProject(projects.cleanInput(await c.req.json())), 201));
+
+  api.get("/projects/:id", (c) => c.json(projects.project(c.req.param("id"))));
+
+  api.put("/projects/:id", async (c) => {
+    const id = c.req.param("id");
+    projects.project(id);
+    return c.json(store.updateProject(id, projects.cleanInput(await c.req.json())));
+  });
+
+  api.delete("/projects/:id", (c) => {
+    if (!store.deleteProject(c.req.param("id"))) throw new DbError("Project not found", { status: 404 });
+    return c.body(null, 204);
+  });
+
+  // Semantic model ------------------------------------------------------------------
+
+  api.get("/projects/:id/model", (c) => {
+    const project = projects.project(c.req.param("id"));
+    const v = c.req.query("version");
+    return c.json(store.getModelVersion(project.id, v ? Number(v) : undefined) ?? null);
+  });
+
+  api.get("/projects/:id/model/versions", (c) => c.json(store.listModelVersions(projects.project(c.req.param("id")).id)));
+
+  api.post("/projects/:id/model", async (c) => {
+    const project = projects.project(c.req.param("id"));
+    const { yaml, message } = (await c.req.json()) as { yaml?: string; message?: string };
+    if (typeof yaml !== "string" || !yaml.trim()) throw new DbError("The model is empty.", { status: 400 });
+    return c.json(await projects.saveModel(project, yaml, String(message ?? "")), 201);
+  });
+
+  api.post("/projects/:id/model/validate", async (c) => {
+    const project = projects.project(c.req.param("id"));
+    const { yaml, live } = (await c.req.json()) as { yaml?: string; live?: boolean };
+    const { problems } = await projects.validate(project, String(yaml ?? ""), live !== false);
+    return c.json({ problems });
+  });
+
+  api.post("/projects/:id/model/draft", async (c) => c.json({ yaml: await projects.draft(projects.project(c.req.param("id"))) }));
+
+  api.get("/projects/:id/conversations", (c) => c.json(store.listConversations(projects.project(c.req.param("id")).id)));
+
+  /** Runs one read-only query on a project connection, for previewing widgets. */
+  api.post("/projects/:id/query", async (c) => {
+    const project = projects.project(c.req.param("id"));
+    const body = (await c.req.json()) as { connection?: string; database?: string; sql?: string };
+    if (!body.connection || !body.sql) throw new DbError("connection and sql are required.", { status: 400 });
+    return c.json(await projects.query(project, { connection: body.connection, database: body.database, sql: body.sql }, { maxRows: 1000 }));
+  });
+
+  // Reports -------------------------------------------------------------------------
+
+  api.get("/projects/:id/reports", (c) => c.json(store.listReports(projects.project(c.req.param("id")).id)));
+
+  api.post("/projects/:id/reports", async (c) => {
+    const project = projects.project(c.req.param("id"));
+    const { spec } = (await c.req.json()) as { spec?: unknown };
+    return c.json(store.createReport(project.id, projects.spec(project, spec), null), 201);
+  });
+
+  api.get("/reports/:id", (c) => {
+    const r = report(c.req.param("id"));
+    return c.json({ report: r, project: projects.project(r.projectId) });
+  });
+
+  api.put("/reports/:id", async (c) => {
+    const r = report(c.req.param("id"));
+    const { spec, message } = (await c.req.json()) as { spec?: unknown; message?: string };
+    return c.json(store.updateReport(r.id, projects.spec(projects.project(r.projectId), spec), String(message ?? "Edited")));
+  });
+
+  api.delete("/reports/:id", (c) => {
+    if (!store.deleteReport(c.req.param("id"))) throw new DbError("Report not found", { status: 404 });
+    return c.body(null, 204);
+  });
+
+  api.get("/reports/:id/versions", (c) => c.json(store.listReportVersions(report(c.req.param("id")).id)));
+
+  api.get("/reports/:id/versions/:version", (c) => {
+    const spec = store.getReportVersion(report(c.req.param("id")).id, Number(c.req.param("version")));
+    if (!spec) throw new DbError("Version not found", { status: 404 });
+    return c.json(spec);
+  });
+
+  /** Data for one widget. `spec` previews unsaved edits; it is validated like a saved one. */
+  api.post("/reports/:id/data", async (c) => {
+    const r = report(c.req.param("id"));
+    const project = projects.project(r.projectId);
+    const body = (await c.req.json()) as { widgetId?: string; params?: Record<string, unknown>; spec?: unknown };
+    const spec: ReportSpec = body.spec ? projects.spec(project, body.spec) : r.spec;
+    return c.json(await projects.widgetData(spec, project, String(body.widgetId ?? ""), body.params ?? {}));
+  });
+
+  return api;
+}
