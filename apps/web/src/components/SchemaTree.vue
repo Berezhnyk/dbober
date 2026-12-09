@@ -7,6 +7,7 @@ import {
   askAi,
   AZURE_TAB,
   closeAzureTabs,
+  duplicateConnection,
   errorText,
   loadAzure,
   loadConnections,
@@ -148,6 +149,7 @@ function connectionMenu(event: MouseEvent, c: Connection) {
   openMenu(event, [
     ...(c.kind === "azure-storage" ? [] : [{ label: "New query", icon: "code", run: () => openQueryTab(c.id, c.database ?? null) }]),
     { label: "Edit connection", icon: "pencil", run: () => (state.connectionDialog = { mode: "edit", connection: c }) },
+    { label: "Duplicate connection", icon: "copy", run: () => duplicateConnection(c) },
     { label: "Refresh", icon: "refresh", run: () => refreshSchema(c.id) },
     { label: "Delete connection", icon: "trash", danger: true, run: () => removeConnection(c) },
   ]);

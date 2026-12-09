@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { api, type Project, type Report } from "../lib/api.ts";
-import { activeTab, errorText, loadProjects, openProjectTab, openReportTab, state, toast, type ProjectSection } from "../lib/state.ts";
+import { activeTab, duplicateProject, errorText, loadProjects, openProjectTab, openReportTab, state, toast, type ProjectSection } from "../lib/state.ts";
 import type { IconName } from "../lib/icons.ts";
 import Icon from "./Icon.vue";
 
@@ -67,6 +67,7 @@ function projectMenu(event: MouseEvent, p: Project) {
     { label: "Open", icon: "project", run: () => openProjectTab(p.id) },
     { label: "Edit project", icon: "pencil", run: () => (state.projectDialog = { mode: "edit", project: p }) },
     { label: "New conversation", icon: "chat", run: () => openProjectTab(p.id, "conversations", { sessionId: undefined }) },
+    { label: "Duplicate project", icon: "copy", run: () => duplicateProject(p) },
     { label: "Delete project", icon: "trash", danger: true, run: () => remove(p) },
   ]);
 }

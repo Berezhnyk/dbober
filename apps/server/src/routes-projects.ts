@@ -38,6 +38,13 @@ export function createProjectsApi({ store, projects, knowledge }: { store: Store
     return c.json(store.updateProject(id, projects.cleanInput(await c.req.json())));
   });
 
+  api.post("/projects/:id/duplicate", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { name?: unknown };
+    const copy = store.duplicateProject(c.req.param("id"), typeof body.name === "string" ? body.name : undefined);
+    if (!copy) throw new DbError("Project not found", { status: 404 });
+    return c.json(copy, 201);
+  });
+
   api.delete("/projects/:id", (c) => {
     if (!store.deleteProject(c.req.param("id"))) throw new DbError("Project not found", { status: 404 });
     return c.body(null, 204);

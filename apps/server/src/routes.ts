@@ -57,6 +57,13 @@ export function createApi({ store, db, azure, maxRows, queryTimeoutMs }: ApiDeps
     return c.json(updated);
   });
 
+  api.post("/connections/:id/duplicate", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { name?: unknown };
+    const copy = store.duplicateConnection(c.req.param("id"), typeof body.name === "string" ? body.name : undefined);
+    if (!copy) throw new DbError("Connection not found", { status: 404 });
+    return c.json(copy, 201);
+  });
+
   api.delete("/connections/:id", async (c) => {
     const id = c.req.param("id");
     await db.forget(id);

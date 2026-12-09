@@ -95,6 +95,7 @@ export const api = {
   connections: () => request<Connection[]>("GET", "/connections"),
   createConnection: (input: ConnectionInput) => request<Connection>("POST", "/connections", input),
   updateConnection: (id: string, input: ConnectionInput) => request<Connection>("PUT", `/connections/${enc(id)}`, input),
+  duplicateConnection: (id: string, name?: string) => request<Connection>("POST", `/connections/${enc(id)}/duplicate`, { name }),
   deleteConnection: (id: string) => request<void>("DELETE", `/connections/${enc(id)}`),
   testConnection: (connection: ConnectionInput, savedId?: string) =>
     request<ConnectionTestResult>("POST", "/connections/test", { connection, savedId }),
@@ -161,6 +162,7 @@ export const api = {
     get: (id: string) => request<Project>("GET", `/projects/${enc(id)}`),
     create: (input: ProjectInput) => request<Project>("POST", "/projects", input),
     update: (id: string, input: ProjectInput) => request<Project>("PUT", `/projects/${enc(id)}`, input),
+    duplicate: (id: string, name?: string) => request<Project>("POST", `/projects/${enc(id)}/duplicate`, { name }),
     remove: (id: string) => request<void>("DELETE", `/projects/${enc(id)}`),
 
     model: (id: string, version?: number) => request<ModelVersion | null>("GET", `/projects/${enc(id)}/model${version ? `?version=${version}` : ""}`),

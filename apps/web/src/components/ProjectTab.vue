@@ -3,7 +3,7 @@ import { computed, ref, watch } from "vue";
 import { api, type ModelVersionSummary, type Report } from "../lib/api.ts";
 import type { IconName } from "../lib/icons.ts";
 import { insightsStore } from "../lib/insights.ts";
-import { connectionById, errorText, loadProjects, openProjectTab, openReportTab, projectById, state, toast, type ProjectSection, type Tab } from "../lib/state.ts";
+import { connectionById, duplicateProject, errorText, loadProjects, openProjectTab, openReportTab, projectById, state, toast, type ProjectSection, type Tab } from "../lib/state.ts";
 import Icon from "./Icon.vue";
 import KnowledgeView from "./KnowledgeView.vue";
 import ModelEditor from "./ModelEditor.vue";
@@ -101,6 +101,7 @@ function ask(question: string) {
         </button>
       </div>
       <button class="btn btn--ghost btn--sm" type="button" @click="state.projectDialog = { mode: 'edit', project }"><Icon name="pencil" :size="14" /> Edit</button>
+      <button class="btn btn--ghost btn--sm" type="button" title="Copy this project with its model, knowledge and reports" @click="duplicateProject(project)"><Icon name="copy" :size="14" /> Duplicate</button>
     </header>
 
     <div class="project__body">
