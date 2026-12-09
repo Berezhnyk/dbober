@@ -33,6 +33,8 @@ const emit = defineEmits<{
   edit: [row: number, col: number, value: unknown];
   sort: [column: string];
   select: [rows: number[]];
+  /** The active cell moved to this row (click or keyboard). */
+  cursor: [row: number];
 }>();
 
 const ROW = 26;
@@ -114,6 +116,7 @@ function scroll(event: Event) {
 }
 
 function focusCell(row: number, col: number) {
+  if (active.value?.row !== row) emit("cursor", row);
   active.value = { row, col };
   const vp = viewport.value;
   if (!vp) return;

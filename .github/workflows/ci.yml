@@ -27,10 +27,16 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Load the demo schema
         run: mysql -h 127.0.0.1 -uroot -proot < demo/mysql-init/01-shop.sql
+      - name: Start Azurite
+        working-directory: apps/server
+        run: |
+          npx azurite --silent --inMemoryPersistence --skipApiVersionCheck --loose --disableTelemetry &
+          for i in $(seq 1 30); do curl -s -o /dev/null 127.0.0.1:10002 && exit 0; sleep 1; done; exit 1
       - run: pnpm typecheck
       - run: pnpm test
         env:
           DBOBER_TEST_MYSQL: root:root@127.0.0.1:3306
+          DBOBER_TEST_AZURITE: 127.0.0.1
       - run: pnpm build
 
   docker:

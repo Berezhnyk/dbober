@@ -15,7 +15,37 @@ export interface SslOptions {
   allowPublicKeyRetrieval?: boolean;
 }
 
+/** What a saved connection talks to. */
+export type ConnectionKind = "mysql" | "azure-storage";
+
+/** How DBober signs in to an Azure Storage account. */
+export type AzureAuth = "connectionString" | "accountKey" | "sas" | "entra";
+
+/**
+ * Microsoft Entra ID credential types: `default` is DefaultAzureCredential (environment
+ * variables, workload identity, managed identity, Azure CLI, ...).
+ */
+export type EntraMethod = "default" | "clientSecret" | "managedIdentity";
+
+/**
+ * Azure Storage settings. The secret (connection string, account key, SAS token or client
+ * secret) travels in ConnectionInput.password and is stored encrypted like a MySQL password.
+ */
+export interface AzureStorageOptions {
+  auth: AzureAuth;
+  /** Needed for every method but a connection string. */
+  accountName?: string;
+  /** DNS suffix of the storage endpoints; "core.windows.net" unless set (sovereign clouds differ). */
+  endpointSuffix?: string;
+  entraMethod?: EntraMethod;
+  tenantId?: string;
+  /** App (client) id of a service principal, or of a user-assigned managed identity. */
+  clientId?: string;
+}
+
 export interface ConnectionInput {
+  /** "mysql" when omitted. */
+  kind?: ConnectionKind;
   name: string;
   host: string;
   port: number;
@@ -26,10 +56,13 @@ export interface ConnectionInput {
   color: ConnectionColor;
   readOnly: boolean;
   ssl: SslOptions;
+  /** Set for Azure Storage connections. host, port and user are unused for them. */
+  azure?: AzureStorageOptions;
 }
 
 /** A saved connection as the API returns it: never with its password. */
-export interface Connection extends Omit<ConnectionInput, "password"> {
+export interface Connection extends Omit<ConnectionInput, "password" | "kind"> {
+  kind: ConnectionKind;
   id: string;
   hasPassword: boolean;
   createdAt: string;
@@ -206,3 +239,114 @@ export type StructureChange =
       onUpdate?: string;
     }
   | { kind: "dropForeignKey"; table: string; name: string };
+
+export interface ConnectionTestResult {
+  /** Server version for MySQL; account name for Azure Storage. */
+  version: string;
+  latencyMs: number;
+  /** A sentence for the connection dialog. */
+  summary: string;
+  /** Azure: services that answered with an error (others worked). */
+  warnings?: string[];
+}
+
+// Azure Storage ----------------------------------------------------------------------
+
+export type ListOrError<T> = T[] | { error: string };
+
+export interface AzureResources {
+  account: string;
+  tables: ListOrError<string>;
+  containers: ListOrError<string>;
+  queues: ListOrError<string>;
+}
+
+/** Entity property types of Azure Table storage (Edm.*). */
+export type EdmType = "String" | "Int32" | "Int64" | "Double" | "Boolean" | "DateTime" | "Guid" | "Binary";
+
+/** A property value as text, exactly as the service sent it (Binary is base64). */
+export interface EntityProperty {
+  type: EdmType;
+  value: string;
+}
+
+export interface AzureEntity {
+  partitionKey: string;
+  rowKey: string;
+  timestamp?: string;
+  etag?: string;
+  properties: Record<string, EntityProperty>;
+}
+
+export interface EntityQuery {
+  /** OData filter, e.g. PartitionKey eq 'a' and Age gt 30. */
+  filter?: string;
+  select?: string[];
+  /** Page size, 1 to 1000. */
+  top?: number;
+  continuationToken?: string;
+}
+
+export interface EntitiesPage {
+  entities: AzureEntity[];
+  /** Property names seen on this page, with the first type seen for each. */
+  columns: { name: string; type: EdmType }[];
+  continuationToken?: string;
+}
+
+export type EntityChange =
+  | { kind: "insert"; entity: Omit<AzureEntity, "timestamp" | "etag"> }
+  /** Replace overwrites the whole entity; merge keeps properties that are not sent. */
+  | { kind: "update"; entity: Omit<AzureEntity, "timestamp">; mode: "replace" | "merge" }
+  | { kind: "upsert"; entity: Omit<AzureEntity, "timestamp" | "etag">; mode: "replace" | "merge" }
+  | { kind: "delete"; partitionKey: string; rowKey: string; etag?: string };
+
+export interface BlobInfo {
+  name: string;
+  size: number | null;
+  contentType: string | null;
+  lastModified: string | null;
+  accessTier: string | null;
+  blobType: string | null;
+}
+
+export interface BlobList {
+  /** "Folders": name prefixes ending in "/". */
+  prefixes: string[];
+  blobs: BlobInfo[];
+  continuationToken?: string;
+}
+
+export interface BlobDetails extends BlobInfo {
+  etag: string | null;
+  contentMd5: string | null;
+  contentEncoding: string | null;
+  createdOn: string | null;
+  metadata: Record<string, string>;
+  url: string;
+}
+
+export interface BlobText {
+  text: string;
+  /** True when the blob is longer than what was read. */
+  truncated: boolean;
+  size: number | null;
+  contentType: string | null;
+}
+
+export interface QueueInfo {
+  name: string;
+  approximateMessagesCount: number | null;
+  metadata: Record<string, string>;
+}
+
+export interface QueueMessage {
+  messageId: string;
+  insertedOn: string | null;
+  expiresOn: string | null;
+  dequeueCount: number;
+  /** The message text as stored. */
+  messageText: string;
+  /** The text decoded from base64, when it was valid base64 of UTF-8 text. */
+  decoded?: string;
+}

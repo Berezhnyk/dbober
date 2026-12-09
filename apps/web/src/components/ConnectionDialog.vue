@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from "vue";
-import { api, type Connection, type ConnectionColor, type ConnectionInput } from "../lib/api.ts";
+import { api, type AzureAuth, type Connection, type ConnectionColor, type ConnectionInput, type ConnectionKind, type EntraMethod } from "../lib/api.ts";
 import { errorText, loadConnections, refreshSchema, state, toast } from "../lib/state.ts";
 import Icon from "./Icon.vue";
 import Modal from "./Modal.vue";
@@ -11,6 +11,7 @@ const emit = defineEmits<{ close: [] }>();
 const editing = computed(() => Boolean(props.connection));
 const c = props.connection;
 const form = reactive({
+  kind: (c?.kind ?? "mysql") as ConnectionKind,
   name: c?.name ?? "",
   host: c?.host ?? "localhost",
   port: c?.port ?? 3306,
@@ -24,6 +25,66 @@ const form = reactive({
   sslVerify: c?.ssl.rejectUnauthorized ?? true,
   sslCa: c?.ssl.ca ?? "",
   publicKey: c ? Boolean(c.ssl.allowPublicKeyRetrieval) : true,
+  // Azure Storage
+  auth: (c?.azure?.auth ?? "connectionString") as AzureAuth,
+  accountName: c?.azure?.accountName ?? "",
+  endpointSuffix: c?.azure?.endpointSuffix ?? "",
+  entraMethod: (c?.azure?.entraMethod ?? "default") as EntraMethod,
+  tenantId: c?.azure?.tenantId ?? "",
+  clientId: c?.azure?.clientId ?? "",
+});
+
+const KINDS: { value: ConnectionKind; label: string; hint: string }[] = [
+  { value: "mysql", label: "MySQL", hint: "MySQL or MariaDB server" },
+  { value: "azure-storage", label: "Azure Storage", hint: "Tables, Blobs and Queues" },
+];
+
+const AUTH: { value: AzureAuth; label: string }[] = [
+  { value: "connectionString", label: "Connection string" },
+  { value: "accountKey", label: "Account name and key" },
+  { value: "sas", label: "SAS token" },
+  { value: "entra", label: "Microsoft Entra ID" },
+];
+
+const ENTRA: { value: EntraMethod; label: string; hint: string }[] = [
+  {
+    value: "default",
+    label: "Default credential chain",
+    hint: "Tries AZURE_* environment variables, workload identity, managed identity, then Azure CLI and Azure Developer CLI sign-ins on the machine running DBober.",
+  },
+  { value: "clientSecret", label: "Service principal (client secret)", hint: "An app registration with a Storage Data role on the account." },
+  { value: "managedIdentity", label: "Managed identity", hint: "When DBober runs in Azure. Leave the client id empty for the system-assigned identity." },
+];
+
+const AZURITE_KEY = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
+const azuriteHost = ref("azurite");
+function useAzurite() {
+  const h = azuriteHost.value.trim() || "127.0.0.1";
+  form.auth = "connectionString";
+  form.password = [
+    "DefaultEndpointsProtocol=http",
+    "AccountName=devstoreaccount1",
+    `AccountKey=${AZURITE_KEY}`,
+    `BlobEndpoint=http://${h}:10000/devstoreaccount1`,
+    `QueueEndpoint=http://${h}:10001/devstoreaccount1`,
+    `TableEndpoint=http://${h}:10002/devstoreaccount1`,
+  ].join(";");
+  form.keepPassword = false;
+  showSecret.value = true;
+  if (!form.name.trim()) form.name = "Azurite (local)";
+  if (form.color === "none") form.color = "green";
+}
+
+const isAzure = computed(() => form.kind === "azure-storage");
+const showSecret = ref(false);
+
+/** The secret field for the chosen Azure sign-in, if it has one. */
+const secretLabel = computed(() => {
+  if (form.auth === "connectionString") return "Connection string";
+  if (form.auth === "accountKey") return "Account key";
+  if (form.auth === "sas") return "SAS token";
+  if (form.auth === "entra" && form.entraMethod === "clientSecret") return "Client secret";
+  return null;
 });
 
 const COLORS: { value: ConnectionColor; label: string }[] = [
@@ -36,11 +97,35 @@ const COLORS: { value: ConnectionColor; label: string }[] = [
 ];
 
 const busy = ref<"test" | "save" | null>(null);
-const testResult = ref<{ ok: true; text: string } | { ok: false; text: string } | null>(null);
-const showAdvanced = ref(Boolean(c?.ssl.enabled));
+const testResult = ref<{ ok: boolean; text: string } | null>(null);
+const showAdvanced = ref(Boolean(c?.ssl.enabled || c?.azure?.endpointSuffix));
 
 function input(): ConnectionInput {
+  if (isAzure.value) {
+    const keep = editing.value && form.keepPassword && !form.password;
+    return {
+      kind: "azure-storage",
+      name: form.name.trim() || form.accountName.trim() || "Azure Storage",
+      host: "",
+      port: 0,
+      user: "",
+      // No secret field (Entra default chain, managed identity): clear any old secret.
+      password: secretLabel.value ? (keep ? undefined : form.password.trim()) : "",
+      color: form.color,
+      readOnly: form.readOnly,
+      ssl: { enabled: false },
+      azure: {
+        auth: form.auth,
+        accountName: form.auth === "connectionString" ? undefined : form.accountName.trim() || undefined,
+        endpointSuffix: form.endpointSuffix.trim() || undefined,
+        entraMethod: form.auth === "entra" ? form.entraMethod : undefined,
+        tenantId: form.auth === "entra" ? form.tenantId.trim() || undefined : undefined,
+        clientId: form.auth === "entra" ? form.clientId.trim() || undefined : undefined,
+      },
+    };
+  }
   return {
+    kind: "mysql",
     name: form.name.trim() || `${form.user}@${form.host}`,
     host: form.host.trim(),
     port: Number(form.port),
@@ -59,7 +144,7 @@ async function test() {
   testResult.value = null;
   try {
     const r = await api.testConnection(input(), props.connection?.id);
-    testResult.value = { ok: true, text: `Connected to MySQL ${r.version} in ${r.latencyMs} ms.` };
+    testResult.value = { ok: true, text: [r.summary, ...(r.warnings ?? [])].join("\n") };
   } catch (error) {
     testResult.value = { ok: false, text: errorText(error) };
   } finally {
@@ -91,12 +176,101 @@ async function save() {
 </script>
 
 <template>
-  <Modal :title="editing ? 'Edit connection' : 'New MySQL connection'" width="560px" @close="emit('close')">
+  <Modal :title="editing ? 'Edit connection' : 'New connection'" width="560px" @close="emit('close')">
     <form id="connection-form" class="form" @submit.prevent="save">
+      <fieldset v-if="!editing" class="kinds">
+        <legend class="sr-only">Connection type</legend>
+        <label v-for="k in KINDS" :key="k.value" class="kind" :class="{ 'kind--on': form.kind === k.value }">
+          <input v-model="form.kind" type="radio" name="kind" :value="k.value" class="sr-only" @change="testResult = null" />
+          <Icon :name="k.value === 'mysql' ? 'database' : 'cloud'" :size="18" />
+          <span class="kind__text">
+            <strong>{{ k.label }}</strong>
+            <small>{{ k.hint }}</small>
+          </span>
+        </label>
+      </fieldset>
       <label class="field">
         <span>Name</span>
-        <input v-model="form.name" class="input" :placeholder="`${form.user}@${form.host}`" autofocus />
+        <input v-model="form.name" class="input" :placeholder="isAzure ? form.accountName || 'My storage account' : `${form.user}@${form.host}`" autofocus />
       </label>
+
+      <template v-if="isAzure">
+        <label class="field">
+          <span>Sign in with</span>
+          <select v-model="form.auth" class="select">
+            <option v-for="a in AUTH" :key="a.value" :value="a.value">{{ a.label }}</option>
+          </select>
+        </label>
+        <div v-if="form.auth === 'connectionString' && !editing" class="azurite">
+          <span class="muted">Trying it locally?</span>
+          <button class="btn btn--sm" type="button" @click="useAzurite"><Icon name="box" :size="14" /> Fill in Azurite</button>
+          <label class="azurite__host">
+            <span class="faint">host</span>
+            <input v-model="azuriteHost" class="input input--sm mono" spellcheck="false" aria-label="Azurite host" />
+          </label>
+        </div>
+        <template v-if="form.auth === 'entra'">
+          <label class="field">
+            <span>Credential</span>
+            <select v-model="form.entraMethod" class="select">
+              <option v-for="m in ENTRA" :key="m.value" :value="m.value">{{ m.label }}</option>
+            </select>
+            <small>{{ ENTRA.find((m) => m.value === form.entraMethod)?.hint }}</small>
+          </label>
+        </template>
+        <label v-if="form.auth !== 'connectionString'" class="field">
+          <span>Storage account name</span>
+          <input v-model="form.accountName" class="input mono" required spellcheck="false" autocomplete="off" placeholder="mystorageaccount" />
+        </label>
+        <div v-if="form.auth === 'entra' && form.entraMethod !== 'managedIdentity'" class="row">
+          <label class="field grow">
+            <span>Tenant id <span v-if="form.entraMethod === 'default'" class="faint">(optional)</span></span>
+            <input v-model="form.tenantId" class="input mono" spellcheck="false" autocomplete="off" :required="form.entraMethod === 'clientSecret'" />
+          </label>
+          <label v-if="form.entraMethod === 'clientSecret'" class="field grow">
+            <span>Client id</span>
+            <input v-model="form.clientId" class="input mono" spellcheck="false" autocomplete="off" required />
+          </label>
+        </div>
+        <label v-if="form.auth === 'entra' && form.entraMethod !== 'clientSecret'" class="field">
+          <span>Managed identity client id <span class="faint">(optional)</span></span>
+          <input v-model="form.clientId" class="input mono" spellcheck="false" autocomplete="off" />
+        </label>
+        <div v-if="secretLabel" class="field">
+          <span><label for="azure-secret">{{ secretLabel }}</label></span>
+          <div class="secret">
+            <input
+              id="azure-secret"
+              v-model="form.password"
+              class="input mono"
+              :type="showSecret ? 'text' : 'password'"
+              autocomplete="new-password"
+              spellcheck="false"
+              :required="!(editing && form.keepPassword)"
+              :placeholder="
+                editing && form.keepPassword
+                  ? 'Saved (leave empty to keep)'
+                  : form.auth === 'connectionString'
+                    ? 'DefaultEndpointsProtocol=https;AccountName=…;AccountKey=…'
+                    : form.auth === 'sas'
+                      ? 'sv=…&ss=bqt&srt=sco&sp=…&sig=…'
+                      : ''
+              "
+              @input="form.keepPassword = form.keepPassword && !form.password"
+            />
+            <button class="btn btn--ghost btn--icon" type="button" :aria-label="showSecret ? 'Hide' : 'Show'" :aria-pressed="showSecret" @click="showSecret = !showSecret">
+              <Icon :name="showSecret ? 'lock' : 'eye'" :size="14" />
+            </button>
+          </div>
+          <small v-if="form.auth === 'sas'">An account SAS with the Table, Blob and Queue services, or a narrower one for what you need.</small>
+        </div>
+        <label v-if="editing && props.connection?.hasPassword && secretLabel" class="check small">
+          <input v-model="form.keepPassword" type="checkbox" :disabled="Boolean(form.password)" />
+          Keep the saved {{ secretLabel.toLowerCase() }}
+        </label>
+      </template>
+
+      <template v-else>
       <div class="row">
         <label class="field grow">
           <span>Host</span>
@@ -133,6 +307,7 @@ async function save() {
         <span>Default database <span class="faint">(optional)</span></span>
         <input v-model="form.database" class="input" spellcheck="false" />
       </label>
+      </template>
       <div class="row">
         <label class="field grow">
           <span>Colour tag</span>
@@ -150,9 +325,16 @@ async function save() {
       </div>
 
       <button type="button" class="disclosure" :aria-expanded="showAdvanced" @click="showAdvanced = !showAdvanced">
-        <Icon :name="showAdvanced ? 'chevronDown' : 'chevronRight'" :size="14" /> Security and TLS
+        <Icon :name="showAdvanced ? 'chevronDown' : 'chevronRight'" :size="14" /> {{ isAzure ? "Advanced" : "Security and TLS" }}
       </button>
-      <div v-if="showAdvanced" class="advanced">
+      <div v-if="showAdvanced && isAzure" class="advanced">
+        <label class="field">
+          <span>Endpoint suffix <span class="faint">(optional)</span></span>
+          <input v-model="form.endpointSuffix" class="input mono" spellcheck="false" placeholder="core.windows.net" :disabled="form.auth === 'connectionString'" />
+          <small>For sovereign clouds, such as core.chinacloudapi.cn. A connection string carries its own endpoints.</small>
+        </label>
+      </div>
+      <div v-else-if="showAdvanced" class="advanced">
         <label class="check">
           <input v-model="form.sslEnabled" type="checkbox" />
           Connect with TLS
@@ -176,7 +358,9 @@ async function save() {
         </label>
       </div>
 
-      <p class="faint small">Passwords are encrypted on the server and never sent back to the browser or the assistant.</p>
+      <p class="faint small">
+        {{ isAzure ? "Keys, SAS tokens, connection strings and client secrets" : "Passwords" }} are encrypted on the server and never sent back to the browser or the assistant.
+      </p>
 
       <div v-if="testResult" class="notice" :class="testResult.ok ? 'notice--success' : 'notice--danger'" role="status">
         <Icon :name="testResult.ok ? 'check' : 'alert'" />
@@ -248,5 +432,66 @@ async function save() {
 }
 .check small {
   font-size: var(--text-xs);
+}
+.kinds {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.kind {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+.kind:hover {
+  background: var(--color-surface-hover);
+}
+.kind:focus-within {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 1px;
+}
+.kind--on {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+.kind__text {
+  display: grid;
+}
+.kind__text strong {
+  color: var(--color-text);
+}
+.kind__text small {
+  font-size: var(--text-xs);
+}
+.azurite {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+.azurite__host {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.azurite__host .input {
+  width: 110px;
+}
+.secret {
+  display: flex;
+  gap: var(--space-1);
+}
+.secret .input {
+  flex: 1;
+  min-width: 0;
 }
 </style>

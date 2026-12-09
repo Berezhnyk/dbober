@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import AiPanel from "./components/AiPanel.vue";
+import AzureContainerTab from "./components/AzureContainerTab.vue";
+import AzureQueueTab from "./components/AzureQueueTab.vue";
+import AzureTableTab from "./components/AzureTableTab.vue";
+import CreateAzureDialog from "./components/CreateAzureDialog.vue";
 import CommandPalette from "./components/CommandPalette.vue";
 import ConnectionDialog from "./components/ConnectionDialog.vue";
 import CreateTableDialog from "./components/CreateTableDialog.vue";
@@ -64,7 +68,7 @@ async function logout() {
 }
 
 function newQuery() {
-  const conn = currentConnection.value ?? state.connections[0];
+  const conn = [currentConnection.value, ...state.connections].find((c) => c && c.kind !== "azure-storage");
   if (!conn) {
     state.connectionDialog = { mode: "create" };
     return;
@@ -72,7 +76,14 @@ function newQuery() {
   openQueryTab(conn.id, activeTab.value?.database ?? conn.database ?? null);
 }
 
-const TAB_ICONS: Record<Tab["kind"], IconName> = { query: "code", table: "table", relations: "graph" };
+const TAB_ICONS: Record<Tab["kind"], IconName> = {
+  query: "code",
+  table: "table",
+  relations: "graph",
+  "azure-table": "table",
+  "azure-container": "box",
+  "azure-queue": "queue",
+};
 
 function onKey(event: KeyboardEvent) {
   const mod = event.metaKey || event.ctrlKey;
@@ -152,7 +163,10 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
       <div v-if="activeConnection" class="topbar__conn">
         <span class="tag-dot" />
         <strong>{{ activeConnection.name }}</strong>
-        <span class="faint mono">{{ activeConnection.user }}@{{ activeConnection.host }}:{{ activeConnection.port }}</span>
+        <span v-if="activeConnection.kind === 'azure-storage'" class="faint mono">
+          <Icon name="cloud" :size="12" class="inline-icon" /> {{ activeConnection.azure?.accountName ?? "Azure Storage" }}
+        </span>
+        <span v-else class="faint mono">{{ activeConnection.user }}@{{ activeConnection.host }}:{{ activeConnection.port }}</span>
         <span v-if="activeConnection.readOnly" class="badge badge--warning"><Icon name="lock" :size="11" />&nbsp;read-only</span>
         <span v-if="activeConnection.color === 'red'" class="badge badge--danger">production</span>
       </div>
@@ -200,17 +214,25 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
             <QueryTab v-if="tab.kind === 'query'" :tab="tab" />
             <TableTab v-else-if="tab.kind === 'table'" :tab="tab" />
             <RelationsTab v-else-if="tab.kind === 'relations'" :tab="tab" />
+            <AzureTableTab v-else-if="tab.kind === 'azure-table'" :tab="tab" />
+            <AzureContainerTab v-else-if="tab.kind === 'azure-container'" :tab="tab" />
+            <AzureQueueTab v-else-if="tab.kind === 'azure-queue'" :tab="tab" />
           </div>
         </template>
         <div v-if="state.tabs.length === 0" class="empty welcome">
           <img src="/favicon.svg" alt="" width="48" height="48" />
-          <h2>{{ state.connections.length ? "Pick a table, or start a query" : "Connect to a MySQL server" }}</h2>
+          <h2>{{ state.connections.length ? "Pick a table, or start a query" : "Connect to a database or storage account" }}</h2>
           <p v-if="state.connections.length">
             Open a table from the sidebar, press <kbd class="key">⌘K</kbd> to jump to one, or ask the assistant about your data.
           </p>
-          <p v-else>Add a connection to browse tables, run queries and see how your tables relate. Passwords are stored encrypted on the server.</p>
+          <p v-else>
+            Add a MySQL server to browse tables, run queries and see how they relate, or an Azure Storage account to work with its tables, blobs and
+            queues. Passwords and keys are stored encrypted on the server.
+          </p>
           <div class="welcome__actions">
-            <button v-if="state.connections.length" class="btn btn--primary" type="button" @click="newQuery"><Icon name="code" :size="14" /> New query</button>
+            <button v-if="state.connections.some((c) => c.kind !== 'azure-storage')" class="btn btn--primary" type="button" @click="newQuery">
+              <Icon name="code" :size="14" /> New query
+            </button>
             <button class="btn" :class="{ 'btn--primary': !state.connections.length }" type="button" @click="state.connectionDialog = { mode: 'create' }">
               <Icon name="plus" :size="14" /> Add a connection
             </button>
@@ -230,6 +252,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
       @close="state.connectionDialog = null"
     />
     <CreateTableDialog v-if="state.createTableDialog" v-bind="state.createTableDialog" @close="state.createTableDialog = null" />
+    <CreateAzureDialog v-if="state.createAzureDialog" v-bind="state.createAzureDialog" @close="state.createAzureDialog = null" />
     <CommandPalette v-if="state.paletteOpen" @close="state.paletteOpen = false" />
 
     <div class="toasts" aria-live="polite">
@@ -284,6 +307,10 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
   min-width: 0;
   font-size: var(--text-sm);
   white-space: nowrap;
+}
+.inline-icon {
+  display: inline-block;
+  vertical-align: -2px;
 }
 .palette-btn {
   color: var(--color-text-muted);
@@ -478,7 +505,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 }
 @media (max-width: 900px) {
   .topbar__conn .mono,
-  .palette-btn {
+  .inline-icon {
+  display: inline-block;
+  vertical-align: -2px;
+}
+.palette-btn {
     display: none;
   }
 }

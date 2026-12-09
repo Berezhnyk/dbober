@@ -6,6 +6,7 @@ import type {
   ColumnInfo,
   Connection,
   ConnectionInput,
+  ConnectionTestResult,
   ForeignKey,
   IndexInfo,
   QueryError,
@@ -93,6 +94,7 @@ export class MySqlService {
     let pool = this.pools.get(id);
     if (!pool) {
       const conn = this.connection(id);
+      if (conn.kind !== "mysql") throw new DbError(`"${conn.name}" is an Azure Storage connection, not MySQL.`, { code: "wrong_kind" });
       pool = mysql.createPool(this.options(conn, this.store.getPassword(id)));
       this.pools.set(id, pool);
     }
@@ -111,7 +113,7 @@ export class MySqlService {
   }
 
   /** Tries a connection without saving it. A missing password falls back to the saved one. */
-  async test(input: ConnectionInput, savedId?: string): Promise<{ version: string; latencyMs: number }> {
+  async test(input: ConnectionInput, savedId?: string): Promise<ConnectionTestResult> {
     const password = input.password ?? (savedId ? this.store.getPassword(savedId) : undefined);
     const started = performance.now();
     let conn: mysql.Connection | undefined;
@@ -120,7 +122,9 @@ export class MySqlService {
       void connectionLimit, maxIdle, idleTimeout;
       conn = await mysql.createConnection(options);
       const [rows] = await conn.query<mysql.RowDataPacket[]>("SELECT VERSION() AS version");
-      return { version: String(rows[0]?.version ?? ""), latencyMs: Math.round(performance.now() - started) };
+      const version = String(rows[0]?.version ?? "");
+      const latencyMs = Math.round(performance.now() - started);
+      return { version, latencyMs, summary: `Connected to MySQL ${version} in ${latencyMs} ms.` };
     } catch (error) {
       throw toDbError(error);
     } finally {

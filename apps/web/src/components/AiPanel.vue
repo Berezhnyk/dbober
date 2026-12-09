@@ -2,7 +2,8 @@
 import { AgentChat, createAgentClient, createAgentStore, type UiAction } from "@klymbak/vue";
 import "@klymbak/vue/style.css";
 import { computed, watch } from "vue";
-import { activeTab, connectionById, isDark, openQueryTab, openRelationsTab, refreshSchema, state } from "../lib/state.ts";
+import type { AzureKind } from "../lib/api.ts";
+import { activeTab, connectionById, isDark, openAzureTab, openQueryTab, openRelationsTab, refreshSchema, state } from "../lib/state.ts";
 import Icon from "./Icon.vue";
 
 /**
@@ -14,10 +15,19 @@ const store = createAgentStore({ client: createAgentClient({ baseUrl: "/api/agen
 const context = computed(() => {
   const tab = activeTab.value;
   if (!tab) {
-    const names = state.connections.map((c) => `${c.name} (id ${c.id})`).join(", ");
+    const names = state.connections.map((c) => `${c.name} (${c.kind}, id ${c.id})`).join(", ");
     return names ? `No tab is open. Saved connections: ${names}.` : "No connections are saved yet.";
   }
   const conn = connectionById(tab.connectionId);
+  if (conn?.kind === "azure-storage") {
+    const lines = [
+      `Azure Storage connection: ${conn.name} (connection_id ${tab.connectionId}, account ${conn.azure?.accountName ?? "from its connection string"}${conn.readOnly ? ", read-only" : ""})`,
+    ];
+    if (tab.kind === "azure-table") lines.push(`Open: the Azure table "${tab.table}"`);
+    if (tab.kind === "azure-container") lines.push(`Open: the blob container "${tab.table}"${tab.prefix ? `, in the folder "${tab.prefix}"` : ""}`);
+    if (tab.kind === "azure-queue") lines.push(`Open: the queue "${tab.table}"`);
+    return lines.join("\n");
+  }
   const lines = [
     `Connection: ${conn?.name ?? "unknown"} (connection_id ${tab.connectionId}, ${conn?.host}:${conn?.port}${conn?.readOnly ? ", read-only" : ""})`,
     tab.database ? `Database: ${tab.database}` : "No database selected",
@@ -38,11 +48,15 @@ watch(
 );
 
 function onAction(action: UiAction) {
-  const p = (action.payload ?? {}) as { connectionId?: string; database?: string | null; sql?: string; title?: string };
+  const p = (action.payload ?? {}) as { connectionId?: string; database?: string | null; sql?: string; title?: string; kind?: AzureKind; name?: string };
   if (!p.connectionId || !connectionById(p.connectionId)) return;
   if (action.event === "open-in-editor") openQueryTab(p.connectionId, p.database ?? null, p.sql ?? "", p.title);
   else if (action.event === "open-relations" && p.database) openRelationsTab(p.connectionId, p.database);
   else if (action.event === "refresh-schema") void refreshSchema(p.connectionId, p.database);
+  else if (action.event === "open-azure" && p.kind && p.name) {
+    openAzureTab(p.connectionId, p.kind, p.name);
+    void refreshSchema(p.connectionId);
+  }
 }
 
 const sessions = computed(() => store.state.sessions.slice(0, 20));

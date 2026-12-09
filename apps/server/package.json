@@ -10,6 +10,10 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@azure/data-tables": "^13.3.2",
+    "@azure/identity": "^4.14.1",
+    "@azure/storage-blob": "^12.34.0",
+    "@azure/storage-queue": "^12.32.0",
     "@hono/node-server": "^1.19.19",
     "@klymbak/server": "^0.5.1",
     "hono": "^4.13.24",
@@ -17,6 +21,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
+    "azurite": "^3.38.0",
     "typescript": "^5.9.3"
   }
 }
