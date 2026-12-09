@@ -5,6 +5,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { secureHeaders } from "hono/secure-headers";
 import { createAgent } from "./agent.ts";
+import { AzureStorageService } from "./azure.ts";
 import { PasswordAuth } from "./auth.ts";
 import { config } from "./config.ts";
 import { SecretBox } from "./crypto.ts";
@@ -17,8 +18,9 @@ const VERSION = "0.1.0";
 
 const store = new Store(config.dataDir, SecretBox.fromDataDir(config.dataDir, config.secret));
 const db = new MySqlService(store);
+const azure = new AzureStorageService(store);
 const auth = new PasswordAuth(config.password);
-const agent = createAgent({ store, db, auth, ...config });
+const agent = createAgent({ store, db, azure, auth, ...config });
 
 const app = new Hono();
 app.use("*", secureHeaders({ crossOriginEmbedderPolicy: false, contentSecurityPolicy: undefined }));
@@ -55,7 +57,7 @@ app.use("/api/*", async (c, next) => {
   if (!auth.isAuthenticated(c)) return c.json({ error: "Sign in first.", code: "unauthorized" }, 401);
   await next();
 });
-app.route("/api", createApi({ store, db, maxRows: config.maxRows, queryTimeoutMs: config.queryTimeoutMs }));
+app.route("/api", createApi({ store, db, azure, maxRows: config.maxRows, queryTimeoutMs: config.queryTimeoutMs }));
 
 // The built web UI, served from the same origin.
 if (existsSync(config.webDist)) {

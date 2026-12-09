@@ -6,7 +6,16 @@ import Modal from "./Modal.vue";
 
 /** Shows the exact SQL a change will run and runs it only after the person confirms. */
 const props = withDefaults(
-  defineProps<{ title: string; statements: string[]; confirmLabel?: string; danger?: boolean; description?: string; apply: () => Promise<unknown> }>(),
+  defineProps<{
+    title: string;
+    statements: string[];
+    confirmLabel?: string;
+    danger?: boolean;
+    description?: string;
+    apply: () => Promise<unknown>;
+    /** For non-SQL operations (Azure Storage): the sentence above the list, which is then shown as is. */
+    lead?: string;
+  }>(),
   { confirmLabel: "Run", danger: false },
 );
 const emit = defineEmits<{ close: []; done: [] }>();
@@ -31,9 +40,10 @@ async function confirm() {
 <template>
   <Modal :title="props.title" :description="props.description" width="640px" @close="emit('close')">
     <p class="muted lead">
-      {{ props.statements.length === 1 ? "This statement will run" : `These ${props.statements.length} statements will run in one transaction` }}:
+      <template v-if="props.lead">{{ props.lead }}</template>
+      <template v-else>{{ props.statements.length === 1 ? "This statement will run" : `These ${props.statements.length} statements will run in one transaction` }}:</template>
     </p>
-    <pre class="sql scroll">{{ props.statements.join(";\n\n") }};</pre>
+    <pre class="sql scroll">{{ props.lead ? props.statements.join("\n\n") : `${props.statements.join(";\n\n")};` }}</pre>
     <div v-if="error" class="notice notice--danger" role="alert">
       <Icon name="alert" />
       <pre>{{ error }}</pre>

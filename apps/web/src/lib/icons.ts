@@ -37,6 +37,14 @@ export const PATHS = {
   logout: "M6 2.5H3v11h3M10.5 5 13.5 8l-3 3M13.5 8H6",
   columns: "M2.5 3h11v10h-11zM6.5 3v10M10 3v10",
   upload: "M8 13.5v-8M4.5 9 8 5.5 11.5 9M3 2.5h10",
+  folder: "M2 4.5V12.5h12V6H8L6.5 4.5z",
+  file: "M4 2h5.5L12 4.5V14H4zM9.5 2v2.5H12",
+  box: "M2.5 5 8 2.5 13.5 5v6L8 13.5 2.5 11zM2.5 5 8 7.5 13.5 5M8 7.5v6",
+  queue: "M2.5 4h11M2.5 8h11M2.5 12h7M12 10.5l1.5 1.5-1.5 1.5",
+  cloud: "M4.5 12.5h7a3 3 0 0 0 .4-6A4 4 0 0 0 4.2 7.6 2.5 2.5 0 0 0 4.5 12.5Z",
+  send: "M14 2 7 9M14 2l-4.5 12-2.5-5-5-2.5z",
+  arrowUp: "M8 13V3M4 7l4-4 4 4",
+  eye: "M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8ZM8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z",
 } as const;
 
 export type IconName = keyof typeof PATHS;

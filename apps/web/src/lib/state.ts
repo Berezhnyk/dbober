@@ -1,7 +1,7 @@
 import { computed, reactive, watch } from "vue";
-import { api, type AppInfo, type Connection, type Relations, type TableSummary } from "./api.ts";
+import { api, type AppInfo, type AzureKind, type AzureResources, type Connection, type Relations, type TableSummary } from "./api.ts";
 
-export type TabKind = "query" | "table" | "relations";
+export type TabKind = "query" | "table" | "relations" | "azure-table" | "azure-container" | "azure-queue";
 
 export interface Tab {
   id: string;
@@ -9,7 +9,10 @@ export interface Tab {
   title: string;
   connectionId: string;
   database: string | null;
+  /** Table tabs: the table. Azure tabs: the table, container or queue name. */
   table?: string;
+  /** Azure container tabs: the folder (blob name prefix) being browsed. */
+  prefix?: string;
   /** Query tabs: the editor text, kept across reloads. */
   sql?: string;
   /** Table tabs: which view is open. */
@@ -61,12 +64,15 @@ export const state = reactive({
   expanded: new Set(saved.expanded ?? []),
   databases: {} as Record<string, string[] | { error: string }>,
   tables: {} as Record<string, TableSummary[] | { error: string }>,
+  /** Azure Storage connections: their tables, containers and queues. */
+  azure: {} as Record<string, AzureResources | { error: string }>,
   /** Columns per database for autocomplete, from the relations endpoint. */
   schemas: {} as Record<string, Relations>,
   toasts: [] as Toast[],
   paletteOpen: false,
   connectionDialog: null as null | { mode: "create" } | { mode: "edit"; connection: Connection },
   createTableDialog: null as null | { connectionId: string; database: string },
+  createAzureDialog: null as null | { connectionId: string; kind: AzureKind },
   /** A message for the assistant, sent by a button somewhere in the app ("Explain", "Fix with AI"). */
   aiRequest: null as null | { prompt: string; id: number },
 });
@@ -139,6 +145,20 @@ export async function loadConnections() {
   if (state.activeTabId && !state.tabs.some((t) => t.id === state.activeTabId)) state.activeTabId = state.tabs[0]?.id ?? null;
 }
 
+export async function loadAzure(connectionId: string, force = false) {
+  const current = state.azure[connectionId];
+  if (!force && current && !("error" in current)) return;
+  try {
+    state.azure[connectionId] = await api.azure.resources(connectionId);
+  } catch (error) {
+    state.azure[connectionId] = { error: errorText(error) };
+  }
+}
+
+export function isAzure(connectionId: string | null | undefined) {
+  return connectionById(connectionId)?.kind === "azure-storage";
+}
+
 export async function loadDatabases(connectionId: string, force = false) {
   if (!force && Array.isArray(state.databases[connectionId])) return;
   try {
@@ -168,6 +188,11 @@ export async function loadSchema(connectionId: string, database: string, force =
 
 /** Drops cached schema so the tree, autocomplete and open tabs reload it. */
 export async function refreshSchema(connectionId: string, database?: string | null) {
+  if (isAzure(connectionId)) {
+    await loadAzure(connectionId, true);
+    schemaVersion.value++;
+    return;
+  }
   if (database) {
     delete state.schemas[`${connectionId}:${database}`];
     await loadTables(connectionId, database, true);
@@ -220,6 +245,17 @@ export function openTableTab(connectionId: string, database: string, table: stri
 
 export function openRelationsTab(connectionId: string, database: string) {
   return openTab({ kind: "relations", title: `${database} relations`, connectionId, database });
+}
+
+export const AZURE_TAB: Record<AzureKind, TabKind> = { table: "azure-table", container: "azure-container", queue: "azure-queue" };
+
+export function openAzureTab(connectionId: string, kind: AzureKind, name: string) {
+  return openTab({ kind: AZURE_TAB[kind], title: name, connectionId, database: null, table: name });
+}
+
+/** Closes the tabs of an Azure table, container or queue that is gone. */
+export function closeAzureTabs(connectionId: string, kind: AzureKind, name: string) {
+  for (const t of state.tabs.filter((t) => t.connectionId === connectionId && t.kind === AZURE_TAB[kind] && t.table === name)) closeTab(t.id);
 }
 
 export function closeTab(id: string) {

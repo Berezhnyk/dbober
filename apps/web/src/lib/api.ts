@@ -1,7 +1,18 @@
 import type {
   AppInfo,
+  AzureResources,
+  BlobDetails,
+  BlobInfo,
+  BlobList,
+  BlobText,
   Connection,
   ConnectionInput,
+  ConnectionTestResult,
+  EntitiesPage,
+  EntityChange,
+  EntityQuery,
+  QueueInfo,
+  QueueMessage,
   HistoryEntry,
   QueryResult,
   Relations,
@@ -37,11 +48,11 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, raw?: Blob): Promise<T> {
   const response = await fetch(`/api${path}`, {
     method,
-    headers: body === undefined ? undefined : { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: raw ? { "content-type": "application/octet-stream" } : body === undefined ? undefined : { "content-type": "application/json" },
+    body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
     credentials: "same-origin",
   });
   if (response.status === 204) return undefined as T;
@@ -57,6 +68,10 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 const enc = encodeURIComponent;
 const base = (id: string, db?: string) => `/connections/${enc(id)}${db === undefined ? "" : `/databases/${enc(db)}`}`;
 
+export type AzureKind = "table" | "container" | "queue";
+const AZ_PATH: Record<AzureKind, string> = { table: "tables", container: "containers", queue: "queues" };
+const az = (id: string) => `/connections/${enc(id)}/azure`;
+
 export const api = {
   info: () => request<AppInfo>("GET", "/info"),
   login: (password: string) => request<{ ok: true }>("POST", "/auth/login", { password }),
@@ -67,7 +82,7 @@ export const api = {
   updateConnection: (id: string, input: ConnectionInput) => request<Connection>("PUT", `/connections/${enc(id)}`, input),
   deleteConnection: (id: string) => request<void>("DELETE", `/connections/${enc(id)}`),
   testConnection: (connection: ConnectionInput, savedId?: string) =>
-    request<{ version: string; latencyMs: number }>("POST", "/connections/test", { connection, savedId }),
+    request<ConnectionTestResult>("POST", "/connections/test", { connection, savedId }),
 
   databases: (id: string) => request<string[]>("GET", `${base(id)}/databases`),
   tables: (id: string, db: string) => request<TableSummary[]>("GET", `${base(id, db)}/tables`),
@@ -88,6 +103,43 @@ export const api = {
 
   previewStructure: (id: string, db: string, change: StructureChange) => request<{ sql: string }>("POST", `${base(id, db)}/structure/preview`, { change }),
   applyStructure: (id: string, db: string, change: StructureChange) => request<{ sql: string }>("POST", `${base(id, db)}/structure`, { change }),
+
+  azure: {
+    resources: (id: string) => request<AzureResources>("GET", `${az(id)}/resources`),
+    create: (id: string, kind: AzureKind, name: string) => request<void>("POST", `${az(id)}/${AZ_PATH[kind]}`, { name }),
+    remove: (id: string, kind: AzureKind, name: string) => request<void>("DELETE", `${az(id)}/${AZ_PATH[kind]}/${enc(name)}`),
+
+    entities: (id: string, table: string, q: EntityQuery) => request<EntitiesPage>("POST", `${az(id)}/tables/${enc(table)}/query`, q),
+    applyEntities: (id: string, table: string, changes: EntityChange[]) =>
+      request<{ applied: number }>("POST", `${az(id)}/tables/${enc(table)}/changes`, { changes }),
+
+    blobs: (id: string, container: string, q: { prefix?: string; token?: string; pageSize?: number; flat?: boolean }) =>
+      request<BlobList>(
+        "GET",
+        `${az(id)}/containers/${enc(container)}/blobs?${new URLSearchParams({
+          ...(q.prefix ? { prefix: q.prefix } : {}),
+          ...(q.token ? { token: q.token } : {}),
+          ...(q.pageSize ? { pageSize: String(q.pageSize) } : {}),
+          ...(q.flat ? { flat: "1" } : {}),
+        })}`,
+      ),
+    blob: (id: string, container: string, name: string) => request<BlobDetails>("GET", `${az(id)}/containers/${enc(container)}/blob?name=${enc(name)}`),
+    blobText: (id: string, container: string, name: string, max = 262_144) =>
+      request<BlobText>("GET", `${az(id)}/containers/${enc(container)}/blob/text?name=${enc(name)}&max=${max}`),
+    /** A URL for downloading (or, with inline, showing an image of) a blob. */
+    blobUrl: (id: string, container: string, name: string, inline = false) =>
+      `/api${az(id)}/containers/${enc(container)}/blob/content?name=${enc(name)}${inline ? "&inline=1" : ""}`,
+    upload: (id: string, container: string, name: string, file: Blob, contentType?: string) =>
+      request<BlobInfo>("PUT", `${az(id)}/containers/${enc(container)}/blob?name=${enc(name)}${contentType ? `&contentType=${enc(contentType)}` : ""}`, undefined, file),
+    deleteBlob: (id: string, container: string, name: string) => request<void>("DELETE", `${az(id)}/containers/${enc(container)}/blob?name=${enc(name)}`),
+
+    queue: (id: string, queue: string) => request<QueueInfo>("GET", `${az(id)}/queues/${enc(queue)}`),
+    peek: (id: string, queue: string, count = 32) => request<QueueMessage[]>("GET", `${az(id)}/queues/${enc(queue)}/messages?count=${count}`),
+    send: (id: string, queue: string, m: { text: string; base64?: boolean; ttlSeconds?: number; visibilityDelaySeconds?: number }) =>
+      request<QueueMessage>("POST", `${az(id)}/queues/${enc(queue)}/messages`, m),
+    dequeue: (id: string, queue: string, count = 1) => request<QueueMessage[]>("POST", `${az(id)}/queues/${enc(queue)}/dequeue`, { count }),
+    clear: (id: string, queue: string) => request<void>("DELETE", `${az(id)}/queues/${enc(queue)}/messages`),
+  },
 
   savedQueries: () => request<SavedQuery[]>("GET", "/saved-queries"),
   saveQuery: (q: { id?: string; connectionId: string | null; name: string; sql: string }) => request<SavedQuery>("POST", "/saved-queries", q),

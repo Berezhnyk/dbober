@@ -1,19 +1,32 @@
+import { Readable } from "node:stream";
 import { Hono, type Context } from "hono";
+import type { AzureStorageService } from "./azure.ts";
 import { DbError, errorBody, toDbError, type MySqlService } from "./mysql.ts";
 import type { Store } from "./store.ts";
-import type { ConnectionColor, ConnectionInput, RowChange, RowsQuery, StructureChange } from "./types.ts";
+import type {
+  AzureAuth,
+  ConnectionColor,
+  ConnectionInput,
+  EntityChange,
+  EntityQuery,
+  EntraMethod,
+  RowChange,
+  RowsQuery,
+  StructureChange,
+} from "./types.ts";
 
 const COLORS: ConnectionColor[] = ["none", "green", "blue", "violet", "amber", "red"];
 
 export interface ApiDeps {
   store: Store;
   db: MySqlService;
+  azure: AzureStorageService;
   maxRows: number;
   queryTimeoutMs: number;
 }
 
 /** The REST API the web UI uses. Mounted under /api. */
-export function createApi({ store, db, maxRows, queryTimeoutMs }: ApiDeps) {
+export function createApi({ store, db, azure, maxRows, queryTimeoutMs }: ApiDeps) {
   const api = new Hono();
 
   api.onError((error, c) => {
@@ -40,12 +53,14 @@ export function createApi({ store, db, maxRows, queryTimeoutMs }: ApiDeps) {
     const updated = store.updateConnection(id, input);
     if (!updated) throw new DbError("Connection not found", { status: 404 });
     await db.forget(id);
+    azure.forget(id);
     return c.json(updated);
   });
 
   api.delete("/connections/:id", async (c) => {
     const id = c.req.param("id");
     await db.forget(id);
+    azure.forget(id);
     if (!store.deleteConnection(id)) throw new DbError("Connection not found", { status: 404 });
     return c.body(null, 204);
   });
@@ -53,7 +68,7 @@ export function createApi({ store, db, maxRows, queryTimeoutMs }: ApiDeps) {
   api.post("/connections/test", async (c) => {
     const body = (await c.req.json()) as { connection: unknown; savedId?: string };
     const input = parseConnection(body.connection);
-    return c.json(await db.test(input, body.savedId));
+    return c.json(input.kind === "azure-storage" ? await azure.test(input, body.savedId) : await db.test(input, body.savedId));
   });
 
   // Schema ------------------------------------------------------------------------
@@ -140,6 +155,104 @@ export function createApi({ store, db, maxRows, queryTimeoutMs }: ApiDeps) {
     return c.json(result);
   });
 
+  // Azure Storage -----------------------------------------------------------------
+
+  const az = "/connections/:id/azure";
+  const name = (c: Context) => {
+    const value = c.req.query("name");
+    if (!value) throw new DbError("Pass the blob name as ?name=");
+    return value;
+  };
+  const bodyName = async (c: Context) => String(((await c.req.json().catch(() => ({}))) as { name?: string }).name ?? "").trim();
+
+  api.get(`${az}/resources`, async (c) => c.json(await azure.resources(c.req.param("id")!)));
+
+  api.post(`${az}/tables`, async (c) => {
+    await azure.createTable(c.req.param("id")!, await bodyName(c));
+    return c.body(null, 204);
+  });
+  api.delete(`${az}/tables/:table`, async (c) => {
+    await azure.deleteTable(c.req.param("id")!, c.req.param("table")!);
+    return c.body(null, 204);
+  });
+  api.post(`${az}/tables/:table/query`, async (c) => {
+    const q = (await c.req.json().catch(() => ({}))) as EntityQuery;
+    return c.json(await azure.queryEntities(c.req.param("id")!, c.req.param("table")!, q));
+  });
+  api.post(`${az}/tables/:table/changes`, async (c) => {
+    const { changes } = (await c.req.json()) as { changes: EntityChange[] };
+    return c.json(await azure.applyEntityChanges(c.req.param("id")!, c.req.param("table")!, changes));
+  });
+
+  api.post(`${az}/containers`, async (c) => {
+    await azure.createContainer(c.req.param("id")!, await bodyName(c));
+    return c.body(null, 204);
+  });
+  api.delete(`${az}/containers/:container`, async (c) => {
+    await azure.deleteContainer(c.req.param("id")!, c.req.param("container")!);
+    return c.body(null, 204);
+  });
+  api.get(`${az}/containers/:container/blobs`, async (c) =>
+    c.json(
+      await azure.listBlobs(c.req.param("id")!, c.req.param("container")!, {
+        prefix: c.req.query("prefix"),
+        continuationToken: c.req.query("token"),
+        pageSize: c.req.query("pageSize") ? Number(c.req.query("pageSize")) : undefined,
+        flat: c.req.query("flat") === "1",
+      }),
+    ),
+  );
+  api.get(`${az}/containers/:container/blob`, async (c) => c.json(await azure.blob(c.req.param("id")!, c.req.param("container")!, name(c))));
+  api.get(`${az}/containers/:container/blob/text`, async (c) =>
+    c.json(await azure.readBlobText(c.req.param("id")!, c.req.param("container")!, name(c), Math.min(Number(c.req.query("max") ?? 262_144), 4 * 1024 * 1024))),
+  );
+  api.get(`${az}/containers/:container/blob/content`, async (c) => {
+    const blobName = name(c);
+    const r = await azure.downloadBlob(c.req.param("id")!, c.req.param("container")!, blobName);
+    const file = blobName.split("/").pop() || "blob";
+    const inline = c.req.query("inline") === "1" && /^image\/(png|jpeg|gif|webp|avif)$/.test(r.contentType);
+    const headers: Record<string, string> = {
+      "content-type": inline ? r.contentType : r.contentType.startsWith("text/html") || r.contentType.includes("svg") ? "application/octet-stream" : r.contentType,
+      "content-disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(file)}`,
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox",
+    };
+    if (r.size != null) headers["content-length"] = String(r.size);
+    return new Response(r.stream, { headers });
+  });
+  api.put(`${az}/containers/:container/blob`, async (c) => {
+    const body = c.req.raw.body ? Readable.fromWeb(c.req.raw.body as import("node:stream/web").ReadableStream) : Buffer.alloc(0);
+    return c.json(await azure.uploadBlob(c.req.param("id")!, c.req.param("container")!, name(c), body, c.req.query("contentType") || undefined), 201);
+  });
+  api.delete(`${az}/containers/:container/blob`, async (c) => {
+    await azure.deleteBlob(c.req.param("id")!, c.req.param("container")!, name(c));
+    return c.body(null, 204);
+  });
+
+  api.post(`${az}/queues`, async (c) => {
+    await azure.createQueue(c.req.param("id")!, await bodyName(c));
+    return c.body(null, 204);
+  });
+  api.delete(`${az}/queues/:queue`, async (c) => {
+    await azure.deleteQueue(c.req.param("id")!, c.req.param("queue")!);
+    return c.body(null, 204);
+  });
+  api.get(`${az}/queues/:queue`, async (c) => c.json(await azure.queue(c.req.param("id")!, c.req.param("queue")!)));
+  api.get(`${az}/queues/:queue/messages`, async (c) => c.json(await azure.peekMessages(c.req.param("id")!, c.req.param("queue")!, Number(c.req.query("count") ?? 32))));
+  api.post(`${az}/queues/:queue/messages`, async (c) => {
+    const body = (await c.req.json()) as { text?: string; base64?: boolean; ttlSeconds?: number; visibilityDelaySeconds?: number };
+    if (typeof body.text !== "string") throw new DbError("A message needs text.");
+    return c.json(await azure.sendMessage(c.req.param("id")!, c.req.param("queue")!, body.text, body), 201);
+  });
+  api.post(`${az}/queues/:queue/dequeue`, async (c) => {
+    const { count } = (await c.req.json().catch(() => ({}))) as { count?: number };
+    return c.json(await azure.dequeueMessages(c.req.param("id")!, c.req.param("queue")!, count ?? 1));
+  });
+  api.delete(`${az}/queues/:queue/messages`, async (c) => {
+    await azure.clearQueue(c.req.param("id")!, c.req.param("queue")!);
+    return c.body(null, 204);
+  });
+
   // Saved queries -----------------------------------------------------------------
 
   api.get("/saved-queries", (c) => c.json(store.listSavedQueries()));
@@ -164,8 +277,12 @@ function logStatements(store: Store, connectionId: string, database: string, sta
   for (const sql of statements) store.addHistory({ connectionId, database, sql, durationMs: null, rows: null, error: null });
 }
 
+const AZURE_AUTH: AzureAuth[] = ["connectionString", "accountKey", "sas", "entra"];
+const ENTRA_METHODS: EntraMethod[] = ["default", "clientSecret", "managedIdentity"];
+
 export function parseConnection(value: unknown): ConnectionInput {
   const v = (value ?? {}) as Record<string, unknown>;
+  if (v.kind === "azure-storage") return parseAzureConnection(v);
   const name = String(v.name ?? "").trim();
   const host = String(v.host ?? "").trim();
   const user = String(v.user ?? "").trim();
@@ -177,6 +294,7 @@ export function parseConnection(value: unknown): ConnectionInput {
   const color = COLORS.includes(v.color as ConnectionColor) ? (v.color as ConnectionColor) : "none";
   const ssl = (v.ssl ?? {}) as Record<string, unknown>;
   return {
+    kind: "mysql",
     name,
     host,
     port,
@@ -190,6 +308,38 @@ export function parseConnection(value: unknown): ConnectionInput {
       rejectUnauthorized: ssl.rejectUnauthorized === undefined ? true : Boolean(ssl.rejectUnauthorized),
       ca: ssl.ca ? String(ssl.ca) : undefined,
       allowPublicKeyRetrieval: Boolean(ssl.allowPublicKeyRetrieval),
+    },
+  };
+}
+
+function parseAzureConnection(v: Record<string, unknown>): ConnectionInput {
+  const a = (v.azure ?? {}) as Record<string, unknown>;
+  const auth = a.auth as AzureAuth;
+  if (!AZURE_AUTH.includes(auth)) throw new DbError("Choose how to sign in to the storage account.");
+  const text = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : undefined);
+  const accountName = text(a.accountName);
+  if (auth !== "connectionString" && !accountName) throw new DbError("Enter the storage account name.");
+  if (accountName && !/^[a-z0-9]{3,24}$/.test(accountName)) throw new DbError("A storage account name is 3 to 24 lowercase letters and digits.");
+  const endpointSuffix = text(a.endpointSuffix);
+  if (endpointSuffix && !/^[a-z0-9.-]+$/i.test(endpointSuffix)) throw new DbError("The endpoint suffix is a DNS suffix such as core.windows.net.");
+  const entraMethod = ENTRA_METHODS.includes(a.entraMethod as EntraMethod) ? (a.entraMethod as EntraMethod) : "default";
+  const name = String(v.name ?? "").trim() || accountName || "";
+  if (!name) throw new DbError("Give the connection a name.");
+  return {
+    kind: "azure-storage",
+    name,
+    host: "",
+    port: 0,
+    user: "",
+    password: v.password === undefined || v.password === null ? undefined : String(v.password),
+    color: COLORS.includes(v.color as ConnectionColor) ? (v.color as ConnectionColor) : "none",
+    readOnly: Boolean(v.readOnly),
+    ssl: { enabled: false },
+    azure: {
+      auth,
+      accountName,
+      endpointSuffix,
+      ...(auth === "entra" ? { entraMethod, tenantId: text(a.tenantId), clientId: text(a.clientId) } : {}),
     },
   };
 }

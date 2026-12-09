@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { SecretBox } from "./crypto.ts";
-import type { Connection, ConnectionInput, HistoryEntry, SavedQuery, SslOptions } from "./types.ts";
+import type { AzureStorageOptions, Connection, ConnectionInput, HistoryEntry, SavedQuery, SslOptions } from "./types.ts";
 
 type Row = Record<string, unknown>;
 
@@ -54,6 +54,14 @@ export class Store {
     this.db = new DatabaseSync(file === ":memory:" ? file : join(dataDir, file));
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /** Columns added after v1. */
+  private migrate() {
+    const columns = new Set((this.db.prepare("PRAGMA table_info(connections)").all() as Row[]).map((r) => String(r.name)));
+    if (!columns.has("kind")) this.db.exec("ALTER TABLE connections ADD COLUMN kind TEXT NOT NULL DEFAULT 'mysql'");
+    if (!columns.has("azure")) this.db.exec("ALTER TABLE connections ADD COLUMN azure TEXT");
   }
 
   close() {
@@ -83,11 +91,12 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO connections (id, name, host, port, user, password, database, color, read_only, ssl, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, ssl, azure, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
+        input.kind ?? "mysql",
         input.name,
         input.host,
         input.port,
@@ -97,6 +106,7 @@ export class Store {
         input.color,
         input.readOnly ? 1 : 0,
         JSON.stringify(input.ssl ?? { enabled: false }),
+        input.azure ? JSON.stringify(input.azure) : null,
         now,
         now,
       );
@@ -108,7 +118,7 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `UPDATE connections SET name = ?, host = ?, port = ?, user = ?, database = ?, color = ?, read_only = ?, ssl = ?, updated_at = ?
+        `UPDATE connections SET name = ?, host = ?, port = ?, user = ?, database = ?, color = ?, read_only = ?, ssl = ?, azure = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -120,6 +130,7 @@ export class Store {
         input.color,
         input.readOnly ? 1 : 0,
         JSON.stringify(input.ssl ?? { enabled: false }),
+        input.azure ? JSON.stringify(input.azure) : null,
         now,
         id,
       );
@@ -195,6 +206,7 @@ export class Store {
 function toConnection(r: Row): Connection {
   return {
     id: String(r.id),
+    kind: r.kind === "azure-storage" ? "azure-storage" : "mysql",
     name: String(r.name),
     host: String(r.host),
     port: Number(r.port),
@@ -204,6 +216,7 @@ function toConnection(r: Row): Connection {
     color: (r.color as Connection["color"]) ?? "none",
     readOnly: Number(r.read_only) === 1,
     ssl: JSON.parse(String(r.ssl ?? '{"enabled":false}')) as SslOptions,
+    ...(r.azure ? { azure: JSON.parse(String(r.azure)) as AzureStorageOptions } : {}),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };

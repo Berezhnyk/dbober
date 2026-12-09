@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from "vue";
 import type { IconName } from "../lib/icons.ts";
-import { activeTab, currentConnection, openQueryTab, openRelationsTab, openTableTab, state } from "../lib/state.ts";
+import { activeTab, currentConnection, openAzureTab, openQueryTab, openRelationsTab, openTableTab, state } from "../lib/state.ts";
 import Icon from "./Icon.vue";
 
 /** Cmd/Ctrl+K: jump to any loaded table, or run a command. */
@@ -19,7 +19,7 @@ interface Item {
 
 const items = computed<Item[]>(() => {
   const out: Item[] = [];
-  const conn = currentConnection.value ?? state.connections[0];
+  const conn = [currentConnection.value, ...state.connections].find((c) => c && c.kind !== "azure-storage");
   const db = activeTab.value?.database ?? conn?.database ?? null;
   if (conn) out.push({ label: "New query", detail: `${conn.name}${db ? ` / ${db}` : ""}`, icon: "code", run: () => openQueryTab(conn.id, db) });
   if (conn && db) out.push({ label: "Relations diagram", detail: db, icon: "graph", run: () => openRelationsTab(conn.id, db) });
@@ -35,6 +35,19 @@ const items = computed<Item[]>(() => {
     const c = state.connections.find((x) => x.id === connectionId);
     if (!c) continue;
     for (const t of tables) out.push({ label: t.name, detail: `${c.name} / ${database}`, icon: t.type === "view" ? "view" : "table", run: () => openTableTab(c.id, database, t.name) });
+  }
+  for (const [connectionId, r] of Object.entries(state.azure)) {
+    const c = state.connections.find((x) => x.id === connectionId);
+    if (!c || "error" in r) continue;
+    const groups = [
+      { list: r.tables, kind: "table", icon: "table", what: "table" },
+      { list: r.containers, kind: "container", icon: "box", what: "container" },
+      { list: r.queues, kind: "queue", icon: "queue", what: "queue" },
+    ] as const;
+    for (const g of groups) {
+      if (!Array.isArray(g.list)) continue;
+      for (const name of g.list) out.push({ label: name, detail: `${c.name} / ${g.what}`, icon: g.icon, run: () => openAzureTab(c.id, g.kind, name) });
+    }
   }
   return out;
 });

@@ -49,10 +49,15 @@ Shared classes live in [`base.css`](../apps/web/src/styles/base.css); larger pie
 | `SchemaTree` | connection, database, table/view nodes; loading, error, empty | `role="tree"`; actions in a menu button and on right-click |
 | `SqlEditor` | normal, read-only | CodeMirror; Cmd/Ctrl+Enter, Shift+Cmd/Ctrl+Enter, Cmd/Ctrl+/ |
 | `CommandPalette` | — | Combobox with `aria-activedescendant` |
+| `ConnectionDialog` type picker | MySQL, Azure Storage (radio cards, shown when creating) | Native radios, visually hidden; focus ring on the card |
+| `AzurePane` | header for Azure table, container and queue tabs: icon, name, kind badge, account, read-only badge, actions slot | `h2` title |
+| `EntityPanel` | existing, new; read-only; changed properties outlined in `--color-edited` | Every input labelled with its property name |
+| Blob browser | folders, blobs, drop target while dragging; detail panel with text/JSON/image preview | Rows are buttons; breadcrumb uses `aria-current` |
+| Queue view | peeked messages; base64 decoded or as stored; dequeue count ≥ 5 shown as a warning badge | Rows focusable, Enter opens |
 
 ## Patterns
 
-- **Writes:** form or grid edit → "Review" → SQL preview dialog → run. Errors stay in the dialog.
+- **Writes:** form or grid edit → "Review" → SQL preview dialog → run. Errors stay in the dialog. Azure entity changes use the same dialog with the exact operation (INSERT, MERGE INTO, REPLACE, DELETE and the typed properties) in place of SQL; deleting blobs, queues and containers asks for confirmation and names what goes.
 - **Empty states** say what to do next and offer the button for it.
 - **Errors** quote MySQL's message verbatim (in mono) and offer "Fix with AI" where it helps.
 - **Read-only connections** hide write controls and show a lock badge; the server enforces it anyway.

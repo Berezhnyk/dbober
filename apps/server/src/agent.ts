@@ -12,7 +12,9 @@ import {
   type OpenAICompatibleProviderConfig,
   type TableColumn,
 } from "@klymbak/server";
+import { createAzureTools } from "./agent-azure.ts";
 import type { PasswordAuth } from "./auth.ts";
+import type { AzureStorageService } from "./azure.ts";
 import { DbError, toDbError, type MySqlService } from "./mysql.ts";
 import { firstKeyword, isReadOnly, splitStatements, statementKind, stripComments } from "./sql.ts";
 import type { Store } from "./store.ts";
@@ -21,6 +23,7 @@ import type { ResultSet } from "./types.ts";
 export interface AgentDeps {
   store: Store;
   db: MySqlService;
+  azure: AzureStorageService;
   auth: PasswordAuth;
   dataDir: string;
   agentMaxRows: number;
@@ -32,7 +35,7 @@ export interface AgentDeps {
 
 const USER: AgentUser = { id: "local", name: "You", roles: ["admin"] };
 
-const SYSTEM_PROMPT = `You are DBober's database assistant. DBober is a web client for MySQL. The person you talk to is a developer or DBA working with their own databases.
+const SYSTEM_PROMPT = `You are DBober's database assistant. DBober is a web client for MySQL databases and Azure Storage accounts. The person you talk to is a developer or DBA working with their own data.
 
 How to work:
 - Saved connections are identified by id. Start with list_connections when you do not know which one is meant; the screen context usually tells you the connection and database the person has open.
@@ -41,10 +44,17 @@ How to work:
 - Use execute_statement for anything that changes data or schema, one statement per call. The person approves the exact SQL before it runs and may edit it. State what the statement will do in one sentence before calling it. For UPDATE or DELETE, first check how many rows match with a SELECT COUNT(*).
 - When the person wants a query to keep or tweak, call open_in_editor so it lands in a new editor tab.
 - Explaining slow queries: run EXPLAIN (or EXPLAIN ANALYZE for a SELECT), look at the indexes with describe_table, and suggest concrete index or query changes.
-- Never ask for or reveal passwords. Write MySQL 8 SQL and quote identifiers with backticks when needed.`;
+- Never ask for or reveal passwords. Write MySQL 8 SQL and quote identifiers with backticks when needed.
+
+Azure Storage connections (type "azure-storage" in list_connections) have no SQL:
+- Start with list_storage to see the account's tables, blob containers and queues.
+- Tables: query_entities with an OData filter (PartitionKey eq 'x' and Age gt 30); filtering on PartitionKey (and RowKey) is fast, other properties scan the table. Look at a few entities before writing, since every entity can have different properties. Change data with save_entity (prefer mode "merge" for edits, so properties you do not send keep their values and types) and delete_entity.
+- Blobs: list_blobs browses folder by folder; read_blob reads text files. write_blob and delete_blob change them.
+- Queues: peek_messages looks without changing anything. send_message adds one, remove_messages dequeues or clears.
+- Every write waits for the person's approval, and read-only connections refuse them. Use manage_storage to create or delete tables, containers and queues.`;
 
 /** DBober's database tools and the hook that keeps read-only connections read-only. */
-export function createDbTools({ store, db, agentMaxRows, queryTimeoutMs }: Pick<AgentDeps, "store" | "db" | "agentMaxRows" | "queryTimeoutMs">) {
+export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }: Pick<AgentDeps, "store" | "db" | "azure" | "agentMaxRows" | "queryTimeoutMs">) {
   const connectionName = (id: string) => db.connection(id).name;
 
   const connectionArgs = {
@@ -54,15 +64,16 @@ export function createDbTools({ store, db, agentMaxRows, queryTimeoutMs }: Pick<
   const listConnections = defineTool({
     name: "list_connections",
     label: "List connections",
-    description: "List the saved MySQL connections: id, name, host, default database and whether the connection is read-only. Passwords are never included.",
+    description: "List the saved connections: id, type (mysql or azure-storage), name, host or storage account, default database and whether the connection is read-only. Passwords and keys are never included.",
     readOnly: true,
     parameters: Type.Object({}),
     execute: () => {
       const rows = store.listConnections().map((c) => ({
         id: c.id,
+        type: c.kind,
         name: c.name,
-        host: `${c.host}:${c.port}`,
-        user: c.user,
+        host: c.kind === "azure-storage" ? (c.azure?.accountName ?? "from connection string") : `${c.host}:${c.port}`,
+        user: c.kind === "azure-storage" ? "" : c.user,
         database: c.database ?? "",
         read_only: c.readOnly ? "yes" : "no",
       }));
@@ -73,7 +84,8 @@ export function createDbTools({ store, db, agentMaxRows, queryTimeoutMs }: Pick<
               title: "Connections",
               columns: [
                 { key: "name", label: "Name" },
-                { key: "host", label: "Host" },
+                { key: "type", label: "Type", format: "badge", tones: { mysql: "neutral", "azure-storage": "info" } },
+                { key: "host", label: "Host / account" },
                 { key: "user", label: "User" },
                 { key: "database", label: "Database" },
                 { key: "read_only", label: "Read-only", format: "badge", tones: { yes: "warning", no: "neutral" } },
@@ -288,9 +300,10 @@ export function createDbTools({ store, db, agentMaxRows, queryTimeoutMs }: Pick<
     },
   };
 
+  const azureTools = createAzureTools({ azure, agentMaxRows });
   return {
-    tools: [listConnections, listDatabases, listTables, describeTable, getRelations, runQuery, executeStatement, openInEditor],
-    hooks: [readOnlyGuard],
+    tools: [listConnections, listDatabases, listTables, describeTable, getRelations, runQuery, executeStatement, openInEditor, ...azureTools.tools],
+    hooks: [readOnlyGuard, ...azureTools.hooks],
   };
 }
 
@@ -305,8 +318,8 @@ export function createAgent(deps: AgentDeps) {
   return createAgentServer({
     app: {
       name: "DBober assistant",
-      description: "Ask about your schema, write and explain queries, or change data. Every change waits for your approval.",
-      suggestions: ["What tables are in this database and how are they related?", "Show the 10 most recent rows of the open table", "Why is my query slow?"],
+      description: "Ask about your schema or storage account, write and explain queries, or change data. Every change waits for your approval.",
+      suggestions: ["What tables are in this database and how are they related?", "Show the 10 most recent rows of the open table", "Why is my query slow?", "What is waiting in my storage queues?"],
     },
     systemPrompt: SYSTEM_PROMPT,
     models: {

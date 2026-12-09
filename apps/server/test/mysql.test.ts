@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import type { ToolContext, ToolDefinition } from "@klymbak/server";
 import { createDbTools } from "../src/agent.ts";
+import { AzureStorageService } from "../src/azure.ts";
 import { SecretBox } from "../src/crypto.ts";
 import { MySqlService } from "../src/mysql.ts";
 import { Store } from "../src/store.ts";
@@ -24,7 +25,7 @@ describe("MySQL", { skip: match ? false : "set DBOBER_TEST_MYSQL=user:pass@host:
   const base = { host: host!, port: Number(port), user: user!, password: password!, color: "none" as const, ssl: { enabled: false, allowPublicKeyRetrieval: true } };
   const rw = store.createConnection({ ...base, name: "rw", readOnly: false });
   const ro = store.createConnection({ ...base, name: "ro", readOnly: true });
-  const { tools, hooks } = createDbTools({ store, db, agentMaxRows: 50, queryTimeoutMs: 10_000 });
+  const { tools, hooks } = createDbTools({ store, db, azure: new AzureStorageService(store), agentMaxRows: 50, queryTimeoutMs: 10_000 });
   const tool = (name: string) => tools.find((t) => t.name === name) as ToolDefinition<any>;
   const ctx = { progress() {}, signal: new AbortController().signal } as unknown as ToolContext;
   const table = `dbober_test_${Date.now()}`;

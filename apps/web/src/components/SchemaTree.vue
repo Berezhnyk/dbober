@@ -1,12 +1,18 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { api, type Connection, type TableSummary } from "../lib/api.ts";
+import { api, type AzureKind, type Connection, type TableSummary } from "../lib/api.ts";
+import type { IconName } from "../lib/icons.ts";
 import {
   activeTab,
+  askAi,
+  AZURE_TAB,
+  closeAzureTabs,
   errorText,
+  loadAzure,
   loadConnections,
   loadDatabases,
   loadTables,
+  openAzureTab,
   openQueryTab,
   openRelationsTab,
   openTableTab,
@@ -30,7 +36,8 @@ async function toggleConnection(c: Connection) {
   if (state.expanded.has(key)) state.expanded.delete(key);
   else {
     state.expanded.add(key);
-    await loadDatabases(c.id);
+    if (c.kind === "azure-storage") await loadAzure(c.id);
+    else await loadDatabases(c.id);
   }
 }
 
@@ -46,8 +53,74 @@ async function toggleDatabase(c: Connection, db: string) {
 // Open nodes load their children on start.
 for (const key of state.expanded) {
   const [kind, id, ...rest] = key.split(":");
-  if (kind === "c" && id) void loadDatabases(id);
+  const azure = state.connections.find((c) => c.id === id)?.kind === "azure-storage";
+  if (kind === "c" && id && azure) void loadAzure(id);
+  else if (kind === "c" && id) void loadDatabases(id);
   if (kind === "d" && id) void loadTables(id, rest.join(":"));
+}
+
+// Azure Storage ---------------------------------------------------------------------
+
+const GROUPS: { kind: AzureKind; label: string; icon: IconName; key: "tables" | "containers" | "queues"; noun: string }[] = [
+  { kind: "table", label: "Tables", icon: "table", key: "tables", noun: "table" },
+  { kind: "container", label: "Blob containers", icon: "box", key: "containers", noun: "container" },
+  { kind: "queue", label: "Queues", icon: "queue", key: "queues", noun: "queue" },
+];
+
+function azureOf(c: Connection) {
+  return state.azure[c.id];
+}
+
+function groupItems(c: Connection, g: (typeof GROUPS)[number]): string[] | { error: string } | undefined {
+  const r = state.azure[c.id];
+  if (!r || "error" in r) return undefined;
+  const list = r[g.key];
+  if (!Array.isArray(list) || !f.value) return list;
+  return list.filter((n) => n.toLowerCase().includes(f.value));
+}
+
+function toggleGroup(c: Connection, g: AzureKind) {
+  const key = `g:${c.id}:${g}`;
+  if (state.expanded.has(key)) state.expanded.delete(key);
+  else state.expanded.add(key);
+}
+
+function isAzureActive(c: Connection, kind: AzureKind, name: string) {
+  const t = activeTab.value;
+  return t?.connectionId === c.id && t.kind === AZURE_TAB[kind] && t.table === name;
+}
+
+function groupMenu(event: MouseEvent, c: Connection, g: (typeof GROUPS)[number]) {
+  openMenu(event, [
+    ...(c.readOnly ? [] : [{ label: `New ${g.noun}`, icon: "plus", run: () => (state.createAzureDialog = { connectionId: c.id, kind: g.kind }) }]),
+    { label: "Refresh", icon: "refresh", run: () => refreshSchema(c.id) },
+  ]);
+}
+
+function azureItemMenu(event: MouseEvent, c: Connection, g: (typeof GROUPS)[number], name: string) {
+  const ask: Record<AzureKind, string> = {
+    table: `Look at the Azure table "${name}": what kind of entities it holds, how they are partitioned, and the properties they have.`,
+    container: `Summarise what is in the blob container "${name}": its folders, file types and sizes.`,
+    queue: `What is waiting in the queue "${name}"? Summarise the messages and anything that looks stuck (high dequeue counts).`,
+  };
+  openMenu(event, [
+    { label: "Open", icon: g.icon, run: () => openAzureTab(c.id, g.kind, name) },
+    { label: "Ask AI", icon: "sparkles", run: () => askAi(ask[g.kind]) },
+    ...(c.readOnly ? [] : [{ label: `Delete ${g.noun}`, icon: "trash", danger: true, run: () => removeAzure(c, g, name) }]),
+  ]);
+}
+
+async function removeAzure(c: Connection, g: (typeof GROUPS)[number], name: string) {
+  const what = g.kind === "table" ? "every entity in it" : g.kind === "container" ? "every blob in it" : "every message in it";
+  if (!confirm(`Delete the ${g.noun} "${name}" from ${c.name}? This deletes ${what} and can't be undone.`)) return;
+  try {
+    await api.azure.remove(c.id, g.kind, name);
+    closeAzureTabs(c.id, g.kind, name);
+    await loadAzure(c.id, true);
+    toast(`Deleted the ${g.noun} "${name}".`);
+  } catch (error) {
+    toast(errorText(error), "danger");
+  }
 }
 
 function databasesOf(c: Connection): string[] | { error: string } | undefined {
@@ -73,7 +146,7 @@ function openMenu(event: MouseEvent, items: NonNullable<typeof menu.value>["item
 
 function connectionMenu(event: MouseEvent, c: Connection) {
   openMenu(event, [
-    { label: "New query", icon: "code", run: () => openQueryTab(c.id, c.database ?? null) },
+    ...(c.kind === "azure-storage" ? [] : [{ label: "New query", icon: "code", run: () => openQueryTab(c.id, c.database ?? null) }]),
     { label: "Edit connection", icon: "pencil", run: () => (state.connectionDialog = { mode: "edit", connection: c }) },
     { label: "Refresh", icon: "refresh", run: () => refreshSchema(c.id) },
     { label: "Delete connection", icon: "trash", danger: true, run: () => removeConnection(c) },
@@ -128,7 +201,7 @@ function formatRows(n: number | null) {
     </div>
     <div class="tree__filter">
       <Icon name="search" :size="14" class="faint" />
-      <input v-model="filter" class="tree__filter-input" placeholder="Filter tables" aria-label="Filter tables" />
+      <input v-model="filter" class="tree__filter-input" placeholder="Filter" aria-label="Filter tables, containers and queues" />
     </div>
 
     <div class="tree__body scroll" role="tree">
@@ -146,6 +219,7 @@ function formatRows(n: number | null) {
               <Icon :name="isOpen(`c:${c.id}`) ? 'chevronDown' : 'chevronRight'" :size="12" class="node__chevron" />
               <span class="tag-dot" />
               <span class="node__name">{{ c.name }}</span>
+              <Icon v-if="c.kind === 'azure-storage'" name="cloud" :size="13" class="faint" label="Azure Storage" />
               <Icon v-if="c.readOnly" name="lock" :size="12" class="faint" label="Read-only" />
             </button>
             <button class="node__more btn btn--ghost btn--icon btn--sm" type="button" :aria-label="`Actions for ${c.name}`" @click="connectionMenu($event, c)">
@@ -153,7 +227,53 @@ function formatRows(n: number | null) {
             </button>
           </div>
 
-          <ul v-if="isOpen(`c:${c.id}`)" role="group" class="tree__list">
+          <ul v-if="isOpen(`c:${c.id}`) && c.kind === 'azure-storage'" role="group" class="tree__list">
+            <li v-if="!azureOf(c)" class="node node--status"><span class="spinner" /> Connecting…</li>
+            <li v-else-if="'error' in azureOf(c)!" class="node node--error">
+              <Icon name="alert" :size="14" />
+              <span>{{ (azureOf(c) as { error: string }).error }}</span>
+              <button class="btn btn--sm" type="button" @click="loadAzure(c.id, true)">Retry</button>
+            </li>
+            <template v-else>
+              <li v-for="g in GROUPS" :key="g.kind" role="treeitem" :aria-expanded="isOpen(`g:${c.id}:${g.kind}`)">
+                <div class="node node--db" @contextmenu="groupMenu($event, c, g)">
+                  <button class="node__main" type="button" @click="toggleGroup(c, g.kind)">
+                    <Icon :name="isOpen(`g:${c.id}:${g.kind}`) ? 'chevronDown' : 'chevronRight'" :size="12" class="node__chevron" />
+                    <Icon :name="g.icon" :size="14" class="node__icon" />
+                    <span class="node__name">{{ g.label }}</span>
+                    <span v-if="Array.isArray(groupItems(c, g))" class="node__meta num">{{ (groupItems(c, g) as string[]).length }}</span>
+                  </button>
+                  <button class="node__more btn btn--ghost btn--icon btn--sm" type="button" :aria-label="`Actions for ${g.label}`" @click="groupMenu($event, c, g)">
+                    <Icon name="more" />
+                  </button>
+                </div>
+                <ul v-if="isOpen(`g:${c.id}:${g.kind}`)" role="group" class="tree__list">
+                  <li v-if="groupItems(c, g) && 'error' in groupItems(c, g)!" class="node node--error node--deep">{{ (groupItems(c, g) as { error: string }).error }}</li>
+                  <template v-else>
+                    <li v-if="(groupItems(c, g) as string[]).length === 0" class="node node--status node--deep faint">
+                      {{ filter ? `No matching ${g.noun}s` : `No ${g.noun}s` }}
+                      <button v-if="!filter && !c.readOnly" class="btn btn--ghost btn--sm" type="button" @click="state.createAzureDialog = { connectionId: c.id, kind: g.kind }">
+                        <Icon name="plus" :size="12" /> New
+                      </button>
+                    </li>
+                    <li v-for="name in groupItems(c, g) as string[]" :key="name" role="treeitem">
+                      <div class="node node--table node--deep" :class="{ 'node--active': isAzureActive(c, g.kind, name) }" @contextmenu="azureItemMenu($event, c, g, name)">
+                        <button class="node__main" type="button" :title="name" @click="openAzureTab(c.id, g.kind, name)">
+                          <Icon :name="g.icon" :size="14" class="node__icon" />
+                          <span class="node__name">{{ name }}</span>
+                        </button>
+                        <button class="node__more btn btn--ghost btn--icon btn--sm" type="button" :aria-label="`Actions for ${name}`" @click="azureItemMenu($event, c, g, name)">
+                          <Icon name="more" />
+                        </button>
+                      </div>
+                    </li>
+                  </template>
+                </ul>
+              </li>
+            </template>
+          </ul>
+
+          <ul v-else-if="isOpen(`c:${c.id}`)" role="group" class="tree__list">
             <li v-if="!databasesOf(c)" class="node node--status"><span class="spinner" /> Connecting…</li>
             <li v-else-if="'error' in databasesOf(c)!" class="node node--error">
               <Icon name="alert" :size="14" />
