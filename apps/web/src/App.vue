@@ -1,0 +1,485 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import AiPanel from "./components/AiPanel.vue";
+import CommandPalette from "./components/CommandPalette.vue";
+import ConnectionDialog from "./components/ConnectionDialog.vue";
+import CreateTableDialog from "./components/CreateTableDialog.vue";
+import Icon from "./components/Icon.vue";
+import QueryTab from "./components/QueryTab.vue";
+import RelationsTab from "./components/RelationsTab.vue";
+import SchemaTree from "./components/SchemaTree.vue";
+import TableTab from "./components/TableTab.vue";
+import { api, setUnauthorizedHandler } from "./lib/api.ts";
+import type { IconName } from "./lib/icons.ts";
+import {
+  activeTab,
+  applyTheme,
+  closeTab,
+  connectionById,
+  currentConnection,
+  dismissToast,
+  errorText,
+  loadConnections,
+  openQueryTab,
+  state,
+  type Tab,
+} from "./lib/state.ts";
+
+const booting = ref(true);
+const needsLogin = ref(false);
+const password = ref("");
+const loginError = ref<string | null>(null);
+const bootError = ref<string | null>(null);
+
+setUnauthorizedHandler(() => (needsLogin.value = true));
+
+async function boot() {
+  bootError.value = null;
+  try {
+    state.info = await api.info();
+    needsLogin.value = state.info.authRequired && !state.info.authenticated;
+    if (!needsLogin.value) await loadConnections();
+  } catch (e) {
+    bootError.value = errorText(e);
+  } finally {
+    booting.value = false;
+  }
+}
+
+async function login() {
+  loginError.value = null;
+  try {
+    await api.login(password.value);
+    password.value = "";
+    needsLogin.value = false;
+    await boot();
+  } catch (e) {
+    loginError.value = errorText(e);
+  }
+}
+
+async function logout() {
+  await api.logout();
+  needsLogin.value = true;
+}
+
+function newQuery() {
+  const conn = currentConnection.value ?? state.connections[0];
+  if (!conn) {
+    state.connectionDialog = { mode: "create" };
+    return;
+  }
+  openQueryTab(conn.id, activeTab.value?.database ?? conn.database ?? null);
+}
+
+const TAB_ICONS: Record<Tab["kind"], IconName> = { query: "code", table: "table", relations: "graph" };
+
+function onKey(event: KeyboardEvent) {
+  const mod = event.metaKey || event.ctrlKey;
+  if (mod && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    state.paletteOpen = !state.paletteOpen;
+  } else if (mod && event.altKey && event.key.toLowerCase() === "n") {
+    event.preventDefault();
+    newQuery();
+  } else if (mod && event.key === "i") {
+    event.preventDefault();
+    state.aiOpen = !state.aiOpen;
+  }
+}
+
+function startResize(event: PointerEvent, which: "sidebar" | "ai") {
+  event.preventDefault();
+  const startX = event.clientX;
+  const start = which === "sidebar" ? state.sidebarWidth : state.aiWidth;
+  const move = (e: PointerEvent) => {
+    const delta = e.clientX - startX;
+    if (which === "sidebar") state.sidebarWidth = Math.min(480, Math.max(180, start + delta));
+    else state.aiWidth = Math.min(760, Math.max(300, start - delta));
+  };
+  const up = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+}
+
+const themeIcon = computed<IconName>(() => (state.theme === "dark" ? "moon" : state.theme === "light" ? "sun" : "monitor"));
+function cycleTheme() {
+  state.theme = state.theme === "system" ? "light" : state.theme === "light" ? "dark" : "system";
+}
+
+const activeConnection = computed(() => connectionById(activeTab.value?.connectionId));
+
+onMounted(() => {
+  applyTheme();
+  window.addEventListener("keydown", onKey);
+  void boot();
+});
+onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
+</script>
+
+<template>
+  <div v-if="booting" class="splash"><span class="spinner" /></div>
+
+  <main v-else-if="needsLogin" class="login">
+    <form class="login__card" @submit.prevent="login">
+      <img src="/favicon.svg" alt="" width="40" height="40" />
+      <h1>DBober</h1>
+      <p class="muted">Enter the password set in DBOBER_PASSWORD.</p>
+      <label class="field">
+        <span class="sr-only">Password</span>
+        <input v-model="password" class="input" type="password" autocomplete="current-password" placeholder="Password" autofocus :aria-invalid="Boolean(loginError)" />
+      </label>
+      <p v-if="loginError" class="login__error" role="alert">{{ loginError }}</p>
+      <button class="btn btn--primary" type="submit">Sign in</button>
+    </form>
+  </main>
+
+  <div v-else-if="bootError" class="empty">
+    <h2>DBober's server is not answering</h2>
+    <p>{{ bootError }}</p>
+    <button class="btn" type="button" @click="boot">Try again</button>
+  </div>
+
+  <div v-else class="app" :style="{ '--sidebar': `${state.sidebarWidth}px`, '--ai': state.aiOpen ? `${state.aiWidth}px` : '0px' }">
+    <header class="topbar" :data-color="activeConnection?.color ?? 'none'">
+      <div class="brand">
+        <img src="/favicon.svg" alt="" width="22" height="22" />
+        <span>DBober</span>
+      </div>
+      <div v-if="activeConnection" class="topbar__conn">
+        <span class="tag-dot" />
+        <strong>{{ activeConnection.name }}</strong>
+        <span class="faint mono">{{ activeConnection.user }}@{{ activeConnection.host }}:{{ activeConnection.port }}</span>
+        <span v-if="activeConnection.readOnly" class="badge badge--warning"><Icon name="lock" :size="11" />&nbsp;read-only</span>
+        <span v-if="activeConnection.color === 'red'" class="badge badge--danger">production</span>
+      </div>
+      <span class="toolbar__spacer" />
+      <button class="btn btn--ghost btn--sm palette-btn" type="button" @click="state.paletteOpen = true">
+        <Icon name="search" :size="14" /> Jump to… <kbd class="key">⌘K</kbd>
+      </button>
+      <button class="btn btn--ghost btn--icon btn--sm" type="button" :title="`Theme: ${state.theme}`" aria-label="Change theme" @click="cycleTheme"><Icon :name="themeIcon" /></button>
+      <button class="btn btn--sm" :class="state.aiOpen ? 'btn--primary' : ''" type="button" :aria-pressed="state.aiOpen" title="Assistant (Cmd/Ctrl+I)" @click="state.aiOpen = !state.aiOpen">
+        <Icon name="sparkles" :size="14" /> Assistant
+      </button>
+      <button v-if="state.info?.authRequired" class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="Sign out" title="Sign out" @click="logout"><Icon name="logout" /></button>
+    </header>
+
+    <aside class="sidebar">
+      <SchemaTree />
+    </aside>
+    <div class="resizer resizer--sidebar" role="separator" aria-orientation="vertical" aria-label="Resize the sidebar" @pointerdown="startResize($event, 'sidebar')" />
+
+    <section class="work">
+      <div class="tabs" role="tablist" aria-label="Open tabs">
+        <div
+          v-for="tab in state.tabs"
+          :key="tab.id"
+          class="tab"
+          :class="{ 'tab--active': tab.id === state.activeTabId }"
+          :data-color="connectionById(tab.connectionId)?.color ?? 'none'"
+          role="tab"
+          :aria-selected="tab.id === state.activeTabId"
+          @mousedown.middle.prevent="closeTab(tab.id)"
+        >
+          <button class="tab__main" type="button" :title="`${connectionById(tab.connectionId)?.name ?? ''}${tab.database ? ' / ' + tab.database : ''}`" @click="state.activeTabId = tab.id">
+            <span class="tab__stripe" />
+            <Icon :name="TAB_ICONS[tab.kind]" :size="14" />
+            <span class="tab__title">{{ tab.title }}</span>
+          </button>
+          <button class="tab__close" type="button" :aria-label="`Close ${tab.title}`" @click="closeTab(tab.id)"><Icon name="x" :size="12" /></button>
+        </div>
+        <button class="btn btn--ghost btn--icon btn--sm tabs__new" type="button" title="New query (Cmd/Ctrl+Alt+N)" aria-label="New query" @click="newQuery"><Icon name="plus" /></button>
+      </div>
+
+      <div class="work__body">
+        <template v-for="tab in state.tabs" :key="tab.id">
+          <div v-show="tab.id === state.activeTabId" class="work__pane" role="tabpanel">
+            <QueryTab v-if="tab.kind === 'query'" :tab="tab" />
+            <TableTab v-else-if="tab.kind === 'table'" :tab="tab" />
+            <RelationsTab v-else-if="tab.kind === 'relations'" :tab="tab" />
+          </div>
+        </template>
+        <div v-if="state.tabs.length === 0" class="empty welcome">
+          <img src="/favicon.svg" alt="" width="48" height="48" />
+          <h2>{{ state.connections.length ? "Pick a table, or start a query" : "Connect to a MySQL server" }}</h2>
+          <p v-if="state.connections.length">
+            Open a table from the sidebar, press <kbd class="key">⌘K</kbd> to jump to one, or ask the assistant about your data.
+          </p>
+          <p v-else>Add a connection to browse tables, run queries and see how your tables relate. Passwords are stored encrypted on the server.</p>
+          <div class="welcome__actions">
+            <button v-if="state.connections.length" class="btn btn--primary" type="button" @click="newQuery"><Icon name="code" :size="14" /> New query</button>
+            <button class="btn" :class="{ 'btn--primary': !state.connections.length }" type="button" @click="state.connectionDialog = { mode: 'create' }">
+              <Icon name="plus" :size="14" /> Add a connection
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <template v-if="state.aiOpen">
+      <div class="resizer resizer--ai" role="separator" aria-orientation="vertical" aria-label="Resize the assistant" @pointerdown="startResize($event, 'ai')" />
+      <AiPanel class="assistant" />
+    </template>
+
+    <ConnectionDialog
+      v-if="state.connectionDialog"
+      :connection="state.connectionDialog.mode === 'edit' ? state.connectionDialog.connection : undefined"
+      @close="state.connectionDialog = null"
+    />
+    <CreateTableDialog v-if="state.createTableDialog" v-bind="state.createTableDialog" @close="state.createTableDialog = null" />
+    <CommandPalette v-if="state.paletteOpen" @close="state.paletteOpen = false" />
+
+    <div class="toasts" aria-live="polite">
+      <div v-for="t in state.toasts" :key="t.id" class="toast" :class="`toast--${t.tone}`" role="status">
+        <Icon :name="t.tone === 'danger' ? 'alert' : t.tone === 'success' ? 'check' : 'sparkles'" :size="14" />
+        <span>{{ t.text }}</span>
+        <button class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="Dismiss" @click="dismissToast(t.id)"><Icon name="x" :size="12" /></button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.splash {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: var(--color-text-muted);
+}
+.app {
+  display: grid;
+  grid-template-columns: var(--sidebar) 4px minmax(0, 1fr) auto var(--ai);
+  grid-template-rows: var(--topbar-height) minmax(0, 1fr);
+  height: 100%;
+}
+.topbar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  border-bottom: var(--border-width) solid var(--color-border);
+  background: var(--color-surface);
+  box-shadow: inset 0 3px 0 var(--tag);
+}
+.topbar[data-color="none"] {
+  box-shadow: none;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: calc(var(--sidebar) - var(--space-3));
+  font-size: var(--text-lg);
+  font-weight: var(--weight-strong);
+  letter-spacing: -0.01em;
+}
+.topbar__conn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+.palette-btn {
+  color: var(--color-text-muted);
+}
+.sidebar {
+  min-height: 0;
+  border-right: var(--border-width) solid var(--color-border);
+  overflow: hidden;
+}
+.resizer {
+  cursor: col-resize;
+  background: transparent;
+  transition: background var(--duration-fast);
+}
+.resizer:hover {
+  background: var(--color-accent-soft);
+}
+.resizer--sidebar {
+  margin-left: -2px;
+  margin-right: -2px;
+  z-index: 3;
+}
+.resizer--ai {
+  width: 4px;
+  margin-right: -4px;
+  z-index: 3;
+}
+.work {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--color-surface);
+}
+.tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: var(--tabbar-height);
+  padding: 0 var(--space-2);
+  border-bottom: var(--border-width) solid var(--color-border);
+  background: var(--color-surface-muted);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+  max-width: 220px;
+  height: 30px;
+  border: var(--border-width) solid transparent;
+  border-bottom: 0;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  color: var(--color-text-muted);
+}
+.tab:hover {
+  background: var(--color-surface-hover);
+}
+.tab--active {
+  margin-bottom: -1px;
+  height: 31px;
+  border-color: var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+.tab__main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px 0 var(--space-3);
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.tab__stripe {
+  position: absolute;
+  top: -1px;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: var(--tag);
+}
+.tab__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tab__close {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-faint);
+  cursor: pointer;
+}
+.tab__close:hover {
+  background: var(--color-surface-sunken);
+  color: var(--color-text);
+}
+.tabs__new {
+  align-self: center;
+  flex: none;
+}
+.work__body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.work__pane {
+  position: absolute;
+  inset: 0;
+}
+.welcome__actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.assistant {
+  min-width: 0;
+}
+.login {
+  display: grid;
+  place-items: center;
+  height: 100%;
+}
+.login__card {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
+  width: 320px;
+  padding: var(--space-6) var(--space-5);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md);
+  text-align: center;
+}
+.login__card .field,
+.login__card .btn {
+  width: 100%;
+}
+.login__card p {
+  margin: 0;
+}
+.login__error {
+  color: var(--color-danger);
+  font-size: var(--text-sm);
+}
+.toasts {
+  position: fixed;
+  bottom: var(--space-4);
+  left: 50%;
+  z-index: 70;
+  display: grid;
+  gap: var(--space-2);
+  transform: translateX(-50%);
+}
+.toast {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 260px;
+  max-width: 520px;
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md);
+}
+.toast span {
+  flex: 1;
+}
+.toast--success {
+  border-left: 3px solid var(--color-success);
+}
+.toast--danger {
+  border-left: 3px solid var(--color-danger);
+}
+.toast--info {
+  border-left: 3px solid var(--color-accent);
+}
+@media (max-width: 900px) {
+  .topbar__conn .mono,
+  .palette-btn {
+    display: none;
+  }
+}
+</style>

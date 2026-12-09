@@ -1,0 +1,27 @@
+# DBober: one image with the API, the klymbak agent and the built web UI.
+FROM node:22-slim AS build
+WORKDIR /src
+RUN corepack enable
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY apps/server/package.json apps/server/
+COPY apps/web/package.json apps/web/
+RUN pnpm install --frozen-lockfile
+COPY apps apps
+RUN pnpm --filter web build \
+ && pnpm --filter server deploy --legacy --prod /out/server \
+ && cp -r apps/web/dist /out/web
+
+FROM node:22-slim
+ENV NODE_ENV=production \
+    PORT=8080 \
+    DBOBER_DATA_DIR=/data \
+    DBOBER_WEB_DIST=/app/web
+WORKDIR /app/server
+COPY --from=build /out/server /app/server
+COPY --from=build /out/web /app/web
+RUN mkdir -p /data && chown node:node /data
+USER node
+VOLUME /data
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD node -e "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["node", "--disable-warning=ExperimentalWarning", "src/main.ts"]

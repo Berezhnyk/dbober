@@ -1,0 +1,364 @@
+import { join } from "node:path";
+import {
+  createAgentServer,
+  defineTool,
+  fileStorage,
+  lmStudio,
+  ollama,
+  Type,
+  ui,
+  type AgentUser,
+  type Hook,
+  type OpenAICompatibleProviderConfig,
+  type TableColumn,
+} from "@klymbak/server";
+import type { PasswordAuth } from "./auth.ts";
+import { DbError, toDbError, type MySqlService } from "./mysql.ts";
+import { firstKeyword, isReadOnly, splitStatements, statementKind, stripComments } from "./sql.ts";
+import type { Store } from "./store.ts";
+import type { ResultSet } from "./types.ts";
+
+export interface AgentDeps {
+  store: Store;
+  db: MySqlService;
+  auth: PasswordAuth;
+  dataDir: string;
+  agentMaxRows: number;
+  queryTimeoutMs: number;
+  lmStudioUrl?: string;
+  ollamaUrl?: string;
+  defaultModel?: string;
+}
+
+const USER: AgentUser = { id: "local", name: "You", roles: ["admin"] };
+
+const SYSTEM_PROMPT = `You are DBober's database assistant. DBober is a web client for MySQL. The person you talk to is a developer or DBA working with their own databases.
+
+How to work:
+- Saved connections are identified by id. Start with list_connections when you do not know which one is meant; the screen context usually tells you the connection and database the person has open.
+- Look before you write SQL: use list_tables, describe_table and get_relations to learn the schema instead of guessing column names.
+- Use run_query for anything that reads (SELECT, SHOW, EXPLAIN, DESCRIBE). Add a LIMIT to exploratory queries. The person sees the full result as a table under your tool call, so do not repeat rows back; summarise what matters.
+- Use execute_statement for anything that changes data or schema, one statement per call. The person approves the exact SQL before it runs and may edit it. State what the statement will do in one sentence before calling it. For UPDATE or DELETE, first check how many rows match with a SELECT COUNT(*).
+- When the person wants a query to keep or tweak, call open_in_editor so it lands in a new editor tab.
+- Explaining slow queries: run EXPLAIN (or EXPLAIN ANALYZE for a SELECT), look at the indexes with describe_table, and suggest concrete index or query changes.
+- Never ask for or reveal passwords. Write MySQL 8 SQL and quote identifiers with backticks when needed.`;
+
+/** DBober's database tools and the hook that keeps read-only connections read-only. */
+export function createDbTools({ store, db, agentMaxRows, queryTimeoutMs }: Pick<AgentDeps, "store" | "db" | "agentMaxRows" | "queryTimeoutMs">) {
+  const connectionName = (id: string) => db.connection(id).name;
+
+  const connectionArgs = {
+    connection_id: Type.String({ description: "Id of a saved connection, from list_connections or the screen context." }),
+  };
+
+  const listConnections = defineTool({
+    name: "list_connections",
+    label: "List connections",
+    description: "List the saved MySQL connections: id, name, host, default database and whether the connection is read-only. Passwords are never included.",
+    readOnly: true,
+    parameters: Type.Object({}),
+    execute: () => {
+      const rows = store.listConnections().map((c) => ({
+        id: c.id,
+        name: c.name,
+        host: `${c.host}:${c.port}`,
+        user: c.user,
+        database: c.database ?? "",
+        read_only: c.readOnly ? "yes" : "no",
+      }));
+      return {
+        text: rows.length ? JSON.stringify(rows) : "No saved connections yet. Ask the person to add one with the + button in the sidebar.",
+        ui: rows.length
+          ? ui.table({
+              title: "Connections",
+              columns: [
+                { key: "name", label: "Name" },
+                { key: "host", label: "Host" },
+                { key: "user", label: "User" },
+                { key: "database", label: "Database" },
+                { key: "read_only", label: "Read-only", format: "badge", tones: { yes: "warning", no: "neutral" } },
+              ],
+              rows,
+            })
+          : undefined,
+      };
+    },
+  });
+
+  const listDatabases = defineTool({
+    name: "list_databases",
+    label: "List databases",
+    description: "List the databases (schemas) on a connection, without MySQL's system schemas.",
+    readOnly: true,
+    parameters: Type.Object(connectionArgs),
+    execute: async ({ connection_id }) => {
+      const names = await db.databases(connection_id);
+      return { text: names.join(", ") || "No databases.", data: names };
+    },
+  });
+
+  const listTables = defineTool({
+    name: "list_tables",
+    label: "List tables",
+    description: "List tables and views in a database with engine, estimated row count and comment.",
+    readOnly: true,
+    parameters: Type.Object({ ...connectionArgs, database: Type.String() }),
+    execute: async ({ connection_id, database }) => {
+      const tables = await db.tables(connection_id, database);
+      const text = tables.map((t) => `${t.name}${t.type === "view" ? " (view)" : ""} ~${t.rows ?? "?"} rows${t.comment ? ` — ${t.comment}` : ""}`).join("\n");
+      return {
+        text: text || "The database has no tables.",
+        ui: ui.table({
+          title: `Tables in ${database}`,
+          columns: [
+            { key: "name", label: "Table" },
+            { key: "type", label: "Type", format: "badge" },
+            { key: "rows", label: "Rows (est.)", format: "integer", align: "right" },
+            { key: "engine", label: "Engine" },
+            { key: "comment", label: "Comment" },
+          ],
+          rows: tables as unknown as Record<string, unknown>[],
+        }),
+      };
+    },
+  });
+
+  const describeTable = defineTool({
+    name: "describe_table",
+    label: "Describe table",
+    description: "Columns (type, nullability, default, key), indexes, foreign keys and the tables that reference this one.",
+    readOnly: true,
+    parameters: Type.Object({ ...connectionArgs, database: Type.String(), table: Type.String() }),
+    execute: async ({ connection_id, database, table }) => {
+      const t = await db.table(connection_id, database, table);
+      const lines = [
+        `${t.type} ${database}.${t.name}, engine ${t.engine ?? "-"}, ~${t.rows ?? "?"} rows`,
+        "Columns:",
+        ...t.columns.map(
+          (c) =>
+            `- ${c.name} ${c.type}${c.nullable ? "" : " NOT NULL"}${c.default != null ? ` DEFAULT ${c.default}` : ""}${c.key ? ` [${c.key}]` : ""}${c.extra ? ` ${c.extra}` : ""}${c.comment ? ` — ${c.comment}` : ""}`,
+        ),
+        "Indexes:",
+        ...t.indexes.map((i) => `- ${i.name}${i.unique ? " UNIQUE" : ""} (${i.columns.join(", ")})`),
+        "Foreign keys:",
+        ...(t.foreignKeys.length ? t.foreignKeys.map((f) => `- ${f.name}: (${f.columns.join(", ")}) -> ${f.refTable}(${f.refColumns.join(", ")}) on delete ${f.onDelete}`) : ["- none"]),
+        "Referenced by:",
+        ...(t.referencedBy.length ? t.referencedBy.map((f) => `- ${f.table}(${f.columns.join(", ")}) via ${f.name}`) : ["- none"]),
+      ];
+      return {
+        text: lines.join("\n"),
+        ui: ui.table({
+          title: `${database}.${t.name}`,
+          columns: [
+            { key: "name", label: "Column" },
+            { key: "type", label: "Type", format: "code" },
+            { key: "nullable", label: "Null" },
+            { key: "key", label: "Key", format: "badge", tones: { PRI: "accent", UNI: "info", MUL: "neutral" } },
+            { key: "default", label: "Default" },
+            { key: "extra", label: "Extra" },
+          ],
+          rows: t.columns.map((c) => ({ ...c, nullable: c.nullable ? "yes" : "no" })),
+        }),
+      };
+    },
+  });
+
+  const getRelations = defineTool({
+    name: "get_relations",
+    label: "Read relations",
+    description: "The foreign-key graph of a database: which table columns reference which.",
+    readOnly: true,
+    parameters: Type.Object({ ...connectionArgs, database: Type.String() }),
+    execute: async ({ connection_id, database }) => {
+      const r = await db.relations(connection_id, database);
+      const edges = r.foreignKeys.map((f) => `${f.table}(${f.columns.join(", ")}) -> ${f.refTable}(${f.refColumns.join(", ")})`);
+      return {
+        text: `${r.tables.length} tables. Foreign keys:\n${edges.join("\n") || "none"}`,
+        ui: ui.actions([{ label: "Open the relations diagram", kind: "event", event: "open-relations", payload: { connectionId: connection_id, database } }]),
+      };
+    },
+  });
+
+  const runQuery = defineTool({
+    name: "run_query",
+    label: "Run query",
+    description: `Run one read-only statement (SELECT, SHOW, EXPLAIN, DESCRIBE, WITH ... SELECT) and get the rows. At most ${agentMaxRows} rows are returned. Writes are refused here: use execute_statement.`,
+    readOnly: true,
+    parameters: Type.Object({
+      ...connectionArgs,
+      database: Type.Optional(Type.String({ description: "Database to USE first." })),
+      sql: Type.String({ description: "A single read-only statement." }),
+    }),
+    execute: async ({ connection_id, database, sql }, ctx) => {
+      const statements = splitStatements(sql);
+      if (statements.length !== 1) return { text: "Send exactly one statement per call.", isError: true };
+      if (!isReadOnly(sql)) return { text: "That statement changes data or schema. Use execute_statement for it.", isError: true };
+      ctx.progress("Running…");
+      try {
+        const result = await db.run(connection_id, sql, { database, maxRows: agentMaxRows, readOnly: true, timeoutMs: queryTimeoutMs });
+        store.addHistory({ connectionId: connection_id, database: database ?? null, sql, durationMs: result.durationMs, rows: result.results[0]?.rows?.length ?? 0, error: null });
+        const set = result.results[0] ?? {};
+        return { text: summarize(set, result.durationMs), ui: resultTable(set, sql) };
+      } catch (error) {
+        const e = toDbError(error);
+        return { text: `MySQL error${e.code ? ` ${e.code}` : ""}: ${e.message}`, isError: true };
+      }
+    },
+  });
+
+  const executeStatement = defineTool({
+    name: "execute_statement",
+    label: "Execute statement",
+    description:
+      "Run one statement that changes data or schema (INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, ...). The person approves the exact SQL first and may edit it. Refused on read-only connections.",
+    sequential: true,
+    parameters: Type.Object({
+      ...connectionArgs,
+      database: Type.Optional(Type.String({ description: "Database to USE first." })),
+      sql: Type.String({ description: "A single statement." }),
+      summary: Type.String({ description: "One sentence for the approval card: what this changes and why." }),
+    }),
+    approval: ({ connection_id, database, sql, summary }) => {
+      let name = connection_id;
+      try {
+        name = connectionName(connection_id);
+      } catch {
+        /* unknown connection: the tool reports it */
+      }
+      return {
+        title: `Run on ${name}${database ? ` / ${database}` : ""}`,
+        description: summary,
+        risk: riskOf(sql),
+        edit: [{ name: "sql", label: "SQL" }],
+      };
+    },
+    execute: async ({ connection_id, database, sql }) => {
+      if (splitStatements(sql).length !== 1) return { text: "Send exactly one statement per call.", isError: true };
+      try {
+        const result = await db.run(connection_id, sql, { database, maxRows: agentMaxRows, timeoutMs: queryTimeoutMs });
+        const set = result.results[0] ?? {};
+        store.addHistory({ connectionId: connection_id, database: database ?? null, sql, durationMs: result.durationMs, rows: set.affectedRows ?? set.rows?.length ?? 0, error: null });
+        const text = set.fields
+          ? summarize(set, result.durationMs)
+          : `Done in ${result.durationMs} ms. ${set.affectedRows ?? 0} row(s) affected${set.insertId ? `, insert id ${set.insertId}` : ""}.${set.info ? ` ${set.info}` : ""}`;
+        return {
+          text,
+          ui: set.fields ? resultTable(set, sql) : [ui.alert("success", text), ui.actions([{ label: "Refresh the schema", kind: "event", event: "refresh-schema", payload: { connectionId: connection_id, database } }])],
+        };
+      } catch (error) {
+        const e = toDbError(error);
+        return { text: `MySQL error${e.code ? ` ${e.code}` : ""}: ${e.message}`, isError: true };
+      }
+    },
+  });
+
+  const openInEditor = defineTool({
+    name: "open_in_editor",
+    label: "Open in editor",
+    description: "Offer a query to the person in a new editor tab, where they can edit and run it themselves.",
+    readOnly: true,
+    parameters: Type.Object({
+      ...connectionArgs,
+      database: Type.Optional(Type.String()),
+      sql: Type.String(),
+      title: Type.Optional(Type.String({ description: "Short tab title." })),
+    }),
+    execute: ({ connection_id, database, sql, title }) => ({
+      text: "The person can open it in the editor with the button shown.",
+      ui: [
+        ui.markdown("```sql\n" + sql + "\n```"),
+        ui.actions([{ label: "Open in editor", kind: "event", event: "open-in-editor", payload: { connectionId: connection_id, database, sql, title }, tone: "accent" }]),
+      ],
+    }),
+  });
+
+  /** Read-only connections refuse every write, whatever was approved. */
+  const readOnlyGuard: Hook = {
+    name: "read-only-connections",
+    tools: ["execute_statement"],
+    preToolUse: ({ args }) => {
+      try {
+        const conn = db.connection(String(args.connection_id));
+        if (conn.readOnly) return { decision: "deny", reason: `"${conn.name}" is marked read-only in DBober, so it cannot be changed. The person can turn that off in the connection settings.` };
+      } catch (error) {
+        if (error instanceof DbError) return { decision: "deny", reason: error.message };
+        throw error;
+      }
+      return undefined;
+    },
+  };
+
+  return {
+    tools: [listConnections, listDatabases, listTables, describeTable, getRelations, runQuery, executeStatement, openInEditor],
+    hooks: [readOnlyGuard],
+  };
+}
+
+/** The klymbak agent with DBober's database tools, mounted at /api/agent. */
+export function createAgent(deps: AgentDeps) {
+  const { auth, dataDir, lmStudioUrl, ollamaUrl, defaultModel } = deps;
+  const { tools, hooks } = createDbTools(deps);
+  const custom: OpenAICompatibleProviderConfig[] = [];
+  if (lmStudioUrl) custom.push(lmStudio({ baseUrl: lmStudioUrl }));
+  if (ollamaUrl) custom.push(ollama({ baseUrl: ollamaUrl }));
+
+  return createAgentServer({
+    app: {
+      name: "DBober assistant",
+      description: "Ask about your schema, write and explain queries, or change data. Every change waits for your approval.",
+      suggestions: ["What tables are in this database and how are they related?", "Show the 10 most recent rows of the open table", "Why is my query slow?"],
+    },
+    systemPrompt: SYSTEM_PROMPT,
+    models: {
+      custom,
+      default: defaultModel
+        ? [defaultModel]
+        : ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5", "google/gemini-3.8-flash", "openrouter/anthropic/claude-sonnet-5.5"],
+    },
+    tools,
+    hooks,
+    schedules: false,
+    storage: fileStorage(join(dataDir, "agent")),
+    auth: (request) => (auth.isAuthenticated(request) ? USER : null),
+  });
+}
+
+function riskOf(sql: string): "low" | "medium" | "high" {
+  const kind = statementKind(sql);
+  const keyword = firstKeyword(sql);
+  const flat = stripComments(sql).toUpperCase();
+  if (kind === "ddl" && ["DROP", "TRUNCATE"].includes(keyword)) return "high";
+  if ((keyword === "DELETE" || keyword === "UPDATE") && !/\bWHERE\b/.test(flat)) return "high";
+  if (kind === "ddl" || keyword === "DELETE") return "medium";
+  return "low";
+}
+
+function summarize(set: ResultSet, durationMs: number): string {
+  if (!set.fields) return `Done in ${durationMs} ms.`;
+  const rows = set.rows ?? [];
+  const header = set.fields.map((f) => f.name).join("\t");
+  const lines: string[] = [];
+  let size = 0;
+  for (const row of rows) {
+    const line = row.map((v) => (v == null ? "NULL" : String(v).replace(/\s+/g, " ").slice(0, 200))).join("\t");
+    size += line.length;
+    if (size > 12_000) {
+      lines.push(`… ${rows.length - lines.length} more rows not shown to you (the person sees them).`);
+      break;
+    }
+    lines.push(line);
+  }
+  return `${rows.length} row(s)${set.truncated ? " (cut off at the row limit)" : ""} in ${durationMs} ms.\n${header}\n${lines.join("\n")}`;
+}
+
+function resultTable(set: ResultSet, sql: string) {
+  if (!set.fields) return undefined;
+  const keys = set.fields.map((f, i) => `c${i}`);
+  const columns: TableColumn[] = set.fields.map((f, i) => ({
+    key: keys[i]!,
+    label: f.name,
+    align: /int|decimal|float|double|long|short|tiny|newdecimal/.test(f.type) ? "right" : undefined,
+  }));
+  const rows = (set.rows ?? []).map((r) => Object.fromEntries(r.map((v, i) => [keys[i]!, v])));
+  return ui.table({ title: sql.length > 80 ? `${sql.slice(0, 77).replace(/\s+/g, " ")}…` : sql.replace(/\s+/g, " "), columns, rows });
+}

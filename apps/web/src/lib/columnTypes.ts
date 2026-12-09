@@ -1,0 +1,20 @@
+/** Suggestions for column type inputs. Any MySQL type can be typed. */
+export const COMMON_TYPES = [
+  "INT",
+  "INT UNSIGNED",
+  "BIGINT",
+  "BIGINT UNSIGNED",
+  "TINYINT(1)",
+  "DECIMAL(10,2)",
+  "DOUBLE",
+  "VARCHAR(255)",
+  "CHAR(36)",
+  "TEXT",
+  "MEDIUMTEXT",
+  "JSON",
+  "DATE",
+  "DATETIME",
+  "TIMESTAMP",
+  "BLOB",
+  "ENUM('a','b')",
+];

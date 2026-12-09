@@ -1,0 +1,133 @@
+<script setup lang="ts">
+import { ref, shallowRef, watch } from "vue";
+import { api, type TableDetails } from "../lib/api.ts";
+import { askAi, errorText, openQueryTab, schemaVersion, toast, type Tab } from "../lib/state.ts";
+import Icon from "./Icon.vue";
+import TableData from "./TableData.vue";
+import TableStructure from "./TableStructure.vue";
+
+const props = defineProps<{ tab: Tab }>();
+
+const details = shallowRef<TableDetails | null>(null);
+const error = ref<string | null>(null);
+
+async function load() {
+  error.value = null;
+  try {
+    details.value = await api.table(props.tab.connectionId, props.tab.database!, props.tab.table!);
+  } catch (e) {
+    error.value = errorText(e);
+  }
+}
+watch(() => [props.tab.connectionId, props.tab.database, props.tab.table, schemaVersion.value], load, { immediate: true });
+
+const VIEWS = [
+  { id: "data", label: "Data", icon: "table" },
+  { id: "structure", label: "Structure", icon: "columns" },
+  { id: "ddl", label: "DDL", icon: "code" },
+] as const;
+
+async function copyDdl() {
+  await navigator.clipboard?.writeText(details.value?.ddl ?? "");
+  toast("Copied the DDL.");
+}
+
+function ask() {
+  askAi(`Tell me about the table \`${props.tab.database}\`.\`${props.tab.table}\`: what it holds, how it relates to other tables, and anything that looks off in its structure or indexes.`);
+}
+</script>
+
+<template>
+  <div class="table-tab">
+    <div class="views" role="tablist" aria-label="Table views">
+      <button
+        v-for="v in VIEWS"
+        :key="v.id"
+        class="views__tab"
+        role="tab"
+        type="button"
+        :aria-selected="(tab.view ?? 'data') === v.id"
+        @click="tab.view = v.id"
+      >
+        <Icon :name="v.icon" :size="14" /> {{ v.label }}
+      </button>
+      <span class="views__path faint mono">{{ tab.database }}.{{ tab.table }}</span>
+      <span class="toolbar__spacer" />
+      <button class="btn btn--ghost btn--sm" type="button" @click="openQueryTab(tab.connectionId, tab.database, `SELECT *\nFROM \`${tab.table}\`\nLIMIT 100;`, tab.table)">
+        <Icon name="code" :size="14" /> New query
+      </button>
+      <button class="btn btn--ghost btn--sm" type="button" @click="ask"><Icon name="sparkles" :size="14" /> Ask AI</button>
+    </div>
+    <div class="table-tab__body">
+      <TableData v-if="(tab.view ?? 'data') === 'data'" :tab="tab" />
+      <TableStructure v-else-if="tab.view === 'structure'" :tab="tab" :details="details" :error="error" @reload="load" />
+      <div v-else class="ddl">
+        <div class="toolbar">
+          <span class="toolbar__spacer" />
+          <button class="btn btn--ghost btn--sm" type="button" @click="copyDdl"><Icon name="copy" :size="14" /> Copy</button>
+        </div>
+        <pre class="ddl__code scroll">{{ details?.ddl ?? error ?? "Loading…" }}</pre>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.table-tab {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.views {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 38px;
+  padding: 0 var(--space-2);
+  border-bottom: var(--border-width) solid var(--color-border);
+  background: var(--color-surface);
+}
+.views__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+.views__tab:hover {
+  background: var(--color-surface-hover);
+}
+.views__tab[aria-selected="true"] {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+.views__path {
+  margin-left: var(--space-2);
+  font-size: var(--text-sm);
+}
+.table-tab__body {
+  flex: 1;
+  min-height: 0;
+}
+.ddl {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.ddl__code {
+  flex: 1;
+  margin: 0;
+  padding: var(--space-4);
+  background: var(--color-surface);
+  font-size: var(--text-md);
+  line-height: 1.6;
+}
+</style>
