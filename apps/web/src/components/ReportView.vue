@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { api, type Project, type Report, type ReportParam, type ReportSpec, type ReportVersionSummary, type ReportWidget } from "../lib/api.ts";
+import { api, type KnowledgeItem, type KnowledgeKind, type Project, type Report, type ReportParam, type ReportSpec, type ReportVersionSummary, type ReportWidget } from "../lib/api.ts";
 import { closeTab, errorText, loadProjects, openProjectTab, state, toast } from "../lib/state.ts";
 import Icon from "./Icon.vue";
 import ReportWidgetView from "./ReportWidget.vue";
@@ -25,6 +25,7 @@ const versions = ref<ReportVersionSummary[]>([]);
 const viewing = ref<{ version: number; spec: ReportSpec } | null>(null);
 const widgetDialog = ref<{ widget: ReportWidget; index: number | null } | null>(null);
 const updatedAt = ref<Date>(new Date());
+const knowledge = ref<{ items: KnowledgeItem[]; verified: Record<string, boolean>; stale: string[] } | null>(null);
 
 const spec = computed<ReportSpec | null>(() => (editing.value ? draft.value : (viewing.value?.spec ?? report.value?.spec ?? null)));
 const params = computed<ReportParam[]>(() => spec.value?.params ?? []);
@@ -39,9 +40,40 @@ async function load() {
     if (props.standalone) document.title = `${res.report.spec.title} · DBober`;
     versions.value = await api.reports.versions(props.reportId);
     updatedAt.value = new Date();
+    void loadKnowledge();
   } catch (e) {
     loadError.value = errorText(e);
   }
+}
+
+async function loadKnowledge() {
+  try {
+    knowledge.value = await api.reports.knowledge(props.reportId);
+  } catch {
+    knowledge.value = null;
+  }
+}
+
+// What each widget relies on: its verified query (shown as a badge when used as is) and the rules,
+// definitions and caveats it is based on. Only for the saved current version.
+function widgetKnowledge(w: ReportWidget) {
+  if (!knowledge.value || editing.value || viewing.value) return undefined;
+  const ids = new Set([...(w.basedOn ?? []), ...(w.verifiedQuery ? [w.verifiedQuery] : [])]);
+  return { verified: knowledge.value.verified[w.id] ?? false, items: knowledge.value.items.filter((i) => ids.has(i.id)) };
+}
+const KIND_ORDER: KnowledgeKind[] = ["caveat", "rule", "definition", "query", "note"];
+const KIND_LABEL: Record<KnowledgeKind, string> = { rule: "Rule", definition: "Definition", caveat: "Caveat", query: "Verified query", note: "Note" };
+const cited = computed(() =>
+  [...(knowledge.value?.items ?? [])].filter((i) => i.status !== "archived").sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind)),
+);
+const stale = computed(() => (knowledge.value?.items ?? []).filter((i) => knowledge.value!.stale.includes(i.id)));
+function openItem(id: string) {
+  if (props.standalone || !project.value) return;
+  openProjectTab(project.value.id, "knowledge", { knowledgeId: id, knowledgePrefill: undefined });
+}
+function excerpt(text: string) {
+  const t = text.replace(/[*`]|^#+\s*|^>\s*/gm, "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\s+/g, " ").trim();
+  return t.length > 220 ? `${t.slice(0, 220)}…` : t;
 }
 void load();
 
@@ -73,6 +105,7 @@ async function save() {
     draft.value = null;
     void loadProjects();
     toast(`Saved version ${report.value.version}.`, "success");
+    void loadKnowledge();
     if (props.tabId) {
       const tab = state.tabs.find((t) => t.id === props.tabId);
       if (tab) tab.title = report.value.spec.title;
@@ -220,6 +253,16 @@ const standaloneUrl = computed(() => `/r/${props.reportId}`);
         <button v-if="!standalone" class="btn btn--primary btn--sm" type="button" @click="restore">Restore this version</button>
       </div>
 
+      <div v-if="stale.length && !editing && !viewing" class="notice notice--warning report__notice" role="note">
+        <Icon name="book" />
+        <span>
+          Knowledge this report relies on changed after it was saved:
+          <template v-for="(i, n) in stale" :key="i.id"
+            >{{ n ? ", " : "" }}<a v-if="!standalone" href="#" @click.prevent="openItem(i.id)">{{ i.title }}</a><strong v-else>{{ i.title }}</strong>{{ i.status === "archived" ? " (archived)" : "" }}</template
+          >. Check that the widgets still match.
+        </span>
+      </div>
+
       <section v-if="editing && draft" class="params-editor" aria-label="Report parameters">
         <div class="params-editor__head">
           <strong>Parameters</strong>
@@ -268,6 +311,7 @@ const standaloneUrl = computed(() => `/r/${props.reportId}`);
           :params="values"
           :draft="editing ? (draft ?? undefined) : viewing?.spec"
           :refresh-key="refreshKey"
+          :knowledge="widgetKnowledge(w)"
           :editing="editing"
           :first="i === 0"
           :last="i === spec.widgets.length - 1"
@@ -281,6 +325,23 @@ const standaloneUrl = computed(() => `/r/${props.reportId}`);
           <button v-if="!standalone" class="btn" type="button" @click="startEdit">Add widgets</button>
         </div>
       </div>
+
+      <section v-if="cited.length && !editing && !viewing" class="report__knowledge" aria-labelledby="report-knowledge-title">
+        <h2 id="report-knowledge-title"><Icon name="book" :size="14" /> How to read this report</h2>
+        <ul>
+          <li v-for="i in cited" :key="i.id" :data-kind="i.kind">
+            <span class="report__kind">
+              <Icon :name="i.kind === 'caveat' ? 'alert' : i.kind === 'query' ? 'verified' : i.kind === 'rule' ? 'check' : 'key'" :size="12" />
+              {{ KIND_LABEL[i.kind] }}
+            </span>
+            <div>
+              <a v-if="!standalone" href="#" class="report__ktitle" @click.prevent="openItem(i.id)">{{ i.title }}</a>
+              <strong v-else class="report__ktitle">{{ i.title }}</strong>
+              <p v-if="i.body.trim() && i.kind !== 'query'" class="muted">{{ excerpt(i.body) }}</p>
+            </div>
+          </li>
+        </ul>
+      </section>
     </template>
 
     <WidgetEditor
@@ -296,6 +357,59 @@ const standaloneUrl = computed(() => `/r/${props.reportId}`);
 </template>
 
 <style scoped>
+.report__knowledge {
+  margin-top: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  break-inside: avoid;
+}
+.report__knowledge h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-md);
+}
+.report__knowledge ul {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.report__knowledge li {
+  display: grid;
+  grid-template-columns: 130px 1fr;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+}
+.report__knowledge p {
+  margin: 2px 0 0;
+}
+.report__kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-strong);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+li[data-kind="caveat"] .report__kind {
+  color: var(--color-warning);
+}
+.report__ktitle {
+  color: var(--color-text);
+  font-weight: var(--weight-strong);
+  text-decoration: none;
+}
+a.report__ktitle:hover {
+  color: var(--color-accent);
+  text-decoration: underline;
+}
 .report {
   height: 100%;
   overflow: auto;

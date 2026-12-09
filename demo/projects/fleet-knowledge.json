@@ -1,0 +1,55 @@
+[
+  {
+    "key": "battery-rounding",
+    "kind": "caveat",
+    "title": "Battery readings are rounded to whole percent",
+    "body": "Firmware before 2.0 rounds `Battery` to whole percent, so small changes between readings are noise.",
+    "concepts": [
+      "Sensor"
+    ],
+    "entities": [
+      "devices"
+    ],
+    "tags": [
+      "maintenance"
+    ],
+    "pinned": false
+  },
+  {
+    "key": "stale-readings",
+    "kind": "rule",
+    "title": "Average temperatures only over online sensors",
+    "body": "An offline sensor still shows its last `Temperature`, which can be days old. Filter on `Online eq true` before averaging or comparing temperatures.",
+    "concepts": [
+      "Sensor"
+    ],
+    "entities": [
+      "devices"
+    ],
+    "tags": [
+      "data quality"
+    ],
+    "enforce": {
+      "entities": [
+        "devices"
+      ],
+      "when": "Temperature",
+      "contains": "Online eq true"
+    }
+  },
+  {
+    "key": "low-battery-def",
+    "kind": "definition",
+    "title": "Low battery",
+    "body": "A sensor whose `Battery` is below 20 (percent). Reports let viewers change the threshold with the `battery` parameter.",
+    "concepts": [
+      "Sensor"
+    ],
+    "entities": [
+      "devices"
+    ],
+    "tags": [
+      "maintenance"
+    ]
+  }
+]

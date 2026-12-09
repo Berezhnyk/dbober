@@ -8,6 +8,10 @@ import type {
   ConnectionInput,
   ConversationMeta,
   HistoryEntry,
+  KnowledgeHit,
+  KnowledgeInput,
+  KnowledgeItem,
+  KnowledgeRevision,
   ModelProblem,
   ModelVersion,
   ModelVersionSummary,
@@ -100,6 +104,39 @@ CREATE TABLE IF NOT EXISTS report_versions (
   message TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   PRIMARY KEY (report_id, version)
+);
+CREATE TABLE IF NOT EXISTS knowledge (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  tags TEXT NOT NULL DEFAULT '[]',
+  concepts TEXT NOT NULL DEFAULT '[]',
+  entities TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'draft',
+  pinned INTEGER NOT NULL DEFAULT 0,
+  query TEXT,
+  params TEXT,
+  enforce TEXT,
+  author TEXT NOT NULL DEFAULT 'person',
+  session_id TEXT,
+  revision INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS knowledge_by_project ON knowledge (project_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS knowledge_revisions (
+  item_id TEXT NOT NULL REFERENCES knowledge(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  snapshot TEXT NOT NULL,
+  changed_at TEXT NOT NULL,
+  PRIMARY KEY (item_id, revision)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
+  title, body, tags, terms, item_id UNINDEXED, project_id UNINDEXED,
+  tokenize = 'unicode61 remove_diacritics 2'
 );
 CREATE TABLE IF NOT EXISTS conversations (
   session_id TEXT PRIMARY KEY,
@@ -314,6 +351,7 @@ export class Store {
   }
 
   deleteProject(id: string): boolean {
+    this.db.prepare("DELETE FROM knowledge_fts WHERE project_id = ?").run(id);
     return Number(this.db.prepare("DELETE FROM projects WHERE id = ?").run(id).changes) > 0;
   }
 
@@ -326,6 +364,9 @@ export class Store {
     }));
     const version = this.db.prepare("SELECT MAX(version) AS v FROM model_versions WHERE project_id = ?").get(id) as Row;
     const reports = this.db.prepare("SELECT COUNT(*) AS n FROM reports WHERE project_id = ?").get(id) as Row;
+    const knowledge = this.db
+      .prepare("SELECT SUM(status = 'approved') AS approved, SUM(status = 'draft') AS drafts FROM knowledge WHERE project_id = ?")
+      .get(id) as Row;
     return {
       id,
       name: String(r.name),
@@ -334,6 +375,8 @@ export class Store {
       connections,
       modelVersion: Number(version.v ?? 0),
       reportCount: Number(reports.n ?? 0),
+      knowledgeCount: Number(knowledge.approved ?? 0),
+      knowledgeDrafts: Number(knowledge.drafts ?? 0),
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
     };
@@ -434,6 +477,94 @@ export class Store {
     return Number(this.db.prepare("DELETE FROM reports WHERE id = ?").run(id).changes) > 0;
   }
 
+  // Knowledge ---------------------------------------------------------------
+
+  listKnowledge(projectId: string, filter: { status?: string; kind?: string } = {}): KnowledgeItem[] {
+    const where = ["project_id = ?"];
+    const args: string[] = [projectId];
+    if (filter.status) (where.push("status = ?"), args.push(filter.status));
+    if (filter.kind) (where.push("kind = ?"), args.push(filter.kind));
+    return (this.db.prepare(`SELECT * FROM knowledge WHERE ${where.join(" AND ")} ORDER BY pinned DESC, updated_at DESC`).all(...args) as Row[]).map(toKnowledge);
+  }
+
+  getKnowledge(id: string): KnowledgeItem | undefined {
+    const row = this.db.prepare("SELECT * FROM knowledge WHERE id = ?").get(id) as Row | undefined;
+    return row ? toKnowledge(row) : undefined;
+  }
+
+  /** `terms` are extra words the search should match: linked concepts and their synonyms. */
+  createKnowledge(projectId: string, input: KnowledgeInput, meta: { author: "person" | "assistant"; sessionId?: string | null; note?: string; terms?: string }): KnowledgeItem {
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO knowledge (id, project_id, kind, title, body, tags, concepts, entities, status, pinned, query, params, enforce, author, session_id, revision, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      )
+      .run(id, projectId, ...knowledgeColumns(input), meta.author, meta.sessionId ?? null, now, now);
+    const item = this.getKnowledge(id)!;
+    this.recordRevision(item, meta.note ?? "Created");
+    this.indexKnowledge(item, meta.terms ?? "");
+    return item;
+  }
+
+  updateKnowledge(id: string, input: KnowledgeInput, note = "", terms = ""): KnowledgeItem | undefined {
+    const current = this.getKnowledge(id);
+    if (!current) return undefined;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE knowledge SET kind = ?, title = ?, body = ?, tags = ?, concepts = ?, entities = ?, status = ?, pinned = ?, query = ?, params = ?, enforce = ?,
+         revision = revision + 1, updated_at = ? WHERE id = ?`,
+      )
+      .run(...knowledgeColumns(input), now, id);
+    const item = this.getKnowledge(id)!;
+    this.recordRevision(item, note);
+    this.indexKnowledge(item, terms);
+    return item;
+  }
+
+  deleteKnowledge(id: string): boolean {
+    this.db.prepare("DELETE FROM knowledge_fts WHERE item_id = ?").run(id);
+    return Number(this.db.prepare("DELETE FROM knowledge WHERE id = ?").run(id).changes) > 0;
+  }
+
+  knowledgeRevisions(id: string): KnowledgeRevision[] {
+    return (this.db.prepare("SELECT * FROM knowledge_revisions WHERE item_id = ? ORDER BY revision DESC").all(id) as Row[]).map((r) => ({
+      revision: Number(r.revision),
+      note: String(r.note),
+      item: JSON.parse(String(r.snapshot)) as KnowledgeItem,
+      changedAt: String(r.changed_at),
+    }));
+  }
+
+  private recordRevision(item: KnowledgeItem, note: string) {
+    this.db
+      .prepare("INSERT INTO knowledge_revisions (item_id, revision, note, snapshot, changed_at) VALUES (?, ?, ?, ?, ?)")
+      .run(item.id, item.revision, note, JSON.stringify(item), item.updatedAt);
+  }
+
+  indexKnowledge(item: KnowledgeItem, terms: string) {
+    this.db.prepare("DELETE FROM knowledge_fts WHERE item_id = ?").run(item.id);
+    this.db
+      .prepare("INSERT INTO knowledge_fts (title, body, tags, terms, item_id, project_id) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(item.title, item.body, item.tags.join(" "), [item.kind, ...item.concepts, ...item.entities, terms].join(" "), item.id, item.projectId);
+  }
+
+  /** Full-text search over a project's knowledge, best match first. `match` is an FTS5 query. */
+  searchKnowledge(projectId: string, match: string, options: { limit?: number; status?: string } = {}): KnowledgeHit[] {
+    if (!match.trim()) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT k.*, snippet(knowledge_fts, 1, char(1), char(2), '…', 16) AS snip
+         FROM knowledge_fts JOIN knowledge k ON k.id = knowledge_fts.item_id
+         WHERE knowledge_fts MATCH ? AND knowledge_fts.project_id = ? ${options.status ? "AND k.status = ?" : ""}
+         ORDER BY bm25(knowledge_fts, 4.0, 1.0, 2.0, 2.0) LIMIT ?`,
+      )
+      .all(...[match, projectId, ...(options.status ? [options.status] : []), options.limit ?? 8]) as Row[];
+    return rows.map((r) => ({ item: toKnowledge(r), snippet: String(r.snip ?? "") }));
+  }
+
   // Conversations -----------------------------------------------------------
 
   /** Records which project and model version a conversation started with. Keeps the first record. */
@@ -490,6 +621,45 @@ function toReport(r: Row): Report {
     version: Number(r.version),
     spec: JSON.parse(String(r.spec)) as ReportSpec,
     sessionId: (r.session_id as string | null) ?? null,
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+function knowledgeColumns(i: KnowledgeInput) {
+  return [
+    i.kind,
+    i.title,
+    i.body,
+    JSON.stringify(i.tags ?? []),
+    JSON.stringify(i.concepts ?? []),
+    JSON.stringify(i.entities ?? []),
+    i.status ?? "draft",
+    i.pinned ? 1 : 0,
+    i.query ? JSON.stringify(i.query) : null,
+    i.params?.length ? JSON.stringify(i.params) : null,
+    i.enforce ? JSON.stringify(i.enforce) : null,
+  ] as const;
+}
+
+function toKnowledge(r: Row): KnowledgeItem {
+  return {
+    id: String(r.id),
+    projectId: String(r.project_id),
+    kind: String(r.kind) as KnowledgeItem["kind"],
+    title: String(r.title),
+    body: String(r.body),
+    tags: JSON.parse(String(r.tags)) as string[],
+    concepts: JSON.parse(String(r.concepts)) as string[],
+    entities: JSON.parse(String(r.entities)) as string[],
+    status: String(r.status) as KnowledgeItem["status"],
+    pinned: Number(r.pinned) === 1,
+    ...(r.query ? { query: JSON.parse(String(r.query)) } : {}),
+    ...(r.params ? { params: JSON.parse(String(r.params)) } : {}),
+    ...(r.enforce ? { enforce: JSON.parse(String(r.enforce)) } : {}),
+    author: r.author === "assistant" ? "assistant" : "person",
+    sessionId: (r.session_id as string | null) ?? null,
+    revision: Number(r.revision),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };

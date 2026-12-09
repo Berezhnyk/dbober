@@ -2,7 +2,7 @@
 import { AgentChat, type UiAction } from "@klymbak/vue";
 import "@klymbak/vue/style.css";
 import { computed, ref, watch } from "vue";
-import { api, type ConversationMeta, type Project } from "../lib/api.ts";
+import { api, type ConversationMeta, type Project, type ReportQuery } from "../lib/api.ts";
 import { insightsStore } from "../lib/insights.ts";
 import { isDark, loadProjects, openProjectTab, openReportTab, state, type Tab } from "../lib/state.ts";
 import Icon from "./Icon.vue";
@@ -46,12 +46,15 @@ else if (!props.tab.sessionId && store.state.sessionId) store.newSession();
 const context = computed(() =>
   [
     `Project: ${props.project.name} (connections: ${props.project.connections.map((c) => c.alias).join(", ") || "none"}).`,
+    props.project.knowledgeCount
+      ? `Knowledge: ${props.project.knowledgeCount} approved item(s). Relevant ones are added to each question; call search_knowledge for more.`
+      : "Knowledge: none yet.",
     latestValid.value ? `Semantic model: version ${latestValid.value} is current. Call get_semantic_model if you do not have it.` : "The project has no valid semantic model yet.",
   ].join("\n"),
 );
 
 function onAction(action: UiAction) {
-  const p = (action.payload ?? {}) as { reportId?: string; projectId?: string; version?: number };
+  const p = (action.payload ?? {}) as { reportId?: string; projectId?: string; version?: number; itemId?: string; query?: ReportQuery };
   if (action.event === "open-report" && p.reportId) {
     void loadProjects();
     void api.reports
@@ -61,7 +64,39 @@ function onAction(action: UiAction) {
   } else if (action.event === "open-model") {
     void loadProjects();
     openProjectTab(props.project.id, "model", { focusVersion: p.version });
+  } else if (action.event === "open-knowledge" && p.itemId) {
+    void loadProjects();
+    openKnowledge(p.itemId);
+  } else if (action.event === "save-verified-query" && p.query) {
+    // Opens a draft verified query with this query; the person names it and saves it.
+    const question = [...store.state.messages].reverse().find((m) => m.role === "user" && (!m.origin || m.origin === "user"));
+    openProjectTab(props.project.id, "knowledge", {
+      knowledgeId: "new",
+      knowledgePrefill: { kind: "query", title: textOf(question).slice(0, 200), body: "", query: p.query, status: "approved" },
+    });
   }
+}
+
+function openKnowledge(id: string) {
+  openProjectTab(props.project.id, "knowledge", { knowledgeId: id, knowledgePrefill: undefined });
+}
+
+function textOf(message: { parts: unknown[] } | undefined): string {
+  if (!message) return "";
+  return message.parts
+    .map((p) => (p && typeof p === "object" && (p as { type?: string }).type === "text" ? String((p as { text?: string }).text ?? "") : ""))
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Answers cite knowledge as [title](#knowledge/<id>); those links open the item instead of navigating. */
+function onClick(event: MouseEvent) {
+  const a = (event.target as HTMLElement | null)?.closest?.("a[href^='#knowledge/']") as HTMLAnchorElement | null;
+  if (!a) return;
+  event.preventDefault();
+  const id = decodeURIComponent(a.getAttribute("href")!.slice("#knowledge/".length));
+  if (id) openKnowledge(id);
 }
 
 // A conversation that saved a report or model version updates the sidebar counts.
@@ -108,7 +143,7 @@ async function remove(id: string) {
       </ul>
     </aside>
 
-    <section class="chat__main kl-themed">
+    <section class="chat__main kl-themed" @click="onClick">
       <div v-if="state.info && !state.info.aiConfigured" class="empty">
         <h2>Connect a model</h2>
         <p>

@@ -5,6 +5,7 @@ import type { IconName } from "../lib/icons.ts";
 import { insightsStore } from "../lib/insights.ts";
 import { connectionById, errorText, loadProjects, openProjectTab, openReportTab, projectById, state, toast, type ProjectSection, type Tab } from "../lib/state.ts";
 import Icon from "./Icon.vue";
+import KnowledgeView from "./KnowledgeView.vue";
 import ModelEditor from "./ModelEditor.vue";
 import ProjectChat from "./ProjectChat.vue";
 
@@ -19,6 +20,7 @@ const versions = ref<ModelVersionSummary[]>([]);
 const SECTIONS: { value: ProjectSection; label: string; icon: IconName }[] = [
   { value: "overview", label: "Overview", icon: "project" },
   { value: "model", label: "Semantic model", icon: "layers" },
+  { value: "knowledge", label: "Knowledge", icon: "book" },
   { value: "conversations", label: "Conversations", icon: "chat" },
   { value: "reports", label: "Reports", icon: "report" },
 ];
@@ -68,6 +70,11 @@ function when(iso: string) {
   return new Date(iso).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
 }
 
+function openKnowledge() {
+  props.tab.knowledgeId = undefined;
+  props.tab.section = "knowledge";
+}
+
 function ask(question: string) {
   if (!project.value) return;
   const store = insightsStore(project.value.id);
@@ -97,7 +104,8 @@ function ask(question: string) {
     </header>
 
     <div class="project__body">
-      <ModelEditor v-if="section === 'model'" :project="project" :focus-version="tab.focusVersion" />
+      <ModelEditor v-if="section === 'model'" v-model:mode="tab.modelMode" :project="project" :focus-version="tab.focusVersion" />
+      <KnowledgeView v-else-if="section === 'knowledge'" :project="project" :tab="tab" />
       <ProjectChat v-else-if="section === 'conversations'" :project="project" :tab="tab" />
 
       <div v-else class="overview scroll">
@@ -134,6 +142,25 @@ function ask(question: string) {
                 <span class="badge badge--danger">has errors</span> Conversations use {{ latestValid ? `v${latestValid}` : "no model" }}.
               </p>
               <p class="faint small">{{ versions[0]!.message || "No note" }}</p>
+            </template>
+          </section>
+
+          <section class="card">
+            <header class="card__head">
+              <Icon name="book" :size="14" />
+              <h2>Knowledge</h2>
+              <span class="toolbar__spacer" />
+              <button class="btn btn--ghost btn--sm" type="button" @click="openKnowledge()">Open</button>
+            </header>
+            <p v-if="!project.knowledgeCount && !project.knowledgeDrafts" class="muted">
+              Nothing yet. Write down the rules, definitions and caveats a new analyst would get wrong, so answers follow them.
+            </p>
+            <template v-else>
+              <p class="stat"><strong class="num">{{ project.knowledgeCount }}</strong> <span class="muted">approved item{{ project.knowledgeCount === 1 ? "" : "s" }}</span></p>
+              <p v-if="project.knowledgeDrafts" class="small">
+                <span class="badge badge--warning">{{ project.knowledgeDrafts }} to review</span>
+                <button class="btn btn--ghost btn--sm" type="button" @click="openKnowledge()">Review</button>
+              </p>
             </template>
           </section>
 

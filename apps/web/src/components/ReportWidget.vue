@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { api, type ReportSpec, type ReportWidget, type WidgetData } from "../lib/api.ts";
+import { api, type KnowledgeItem, type ReportSpec, type ReportWidget, type WidgetData } from "../lib/api.ts";
 import { fillTemplate, formatValue, renderMarkdown, rowObjects } from "../lib/format.ts";
 import { errorText } from "../lib/state.ts";
 import Icon from "./Icon.vue";
@@ -14,6 +14,8 @@ const props = defineProps<{
   /** Unsaved edits: sent along so the server runs the edited query. */
   draft?: ReportSpec;
   refreshKey: number;
+  /** Knowledge this widget relies on; verified is true when it uses its verified query as is. */
+  knowledge?: { verified: boolean; items: KnowledgeItem[] };
   editing?: boolean;
   first?: boolean;
   last?: boolean;
@@ -91,6 +93,14 @@ function cell(v: unknown, type: string) {
   return String(v);
 }
 
+const verifiedTitle = computed(() => props.knowledge?.items.find((k) => k.id === props.widget.verifiedQuery)?.title ?? "");
+/** Rules, definitions and caveats under the widget; caveats first. */
+const notes = computed(() =>
+  (props.knowledge?.items ?? [])
+    .filter((k) => k.kind !== "query" && k.status === "approved")
+    .sort((a, b) => Number(b.kind === "caveat") - Number(a.kind === "caveat")),
+);
+
 const isTable = computed(() => props.widget.type === "table" || (props.widget.type === "chart" && showTable.value));
 </script>
 
@@ -98,6 +108,7 @@ const isTable = computed(() => props.widget.type === "table" || (props.widget.ty
   <section class="widget" :class="[`widget--${widget.type}`, { 'widget--editing': editing }]" :style="{ '--span': widget.width ?? 12 }" :aria-label="widget.title || widget.type">
     <header v-if="widget.title || editing || widget.query" class="widget__head">
       <h3 class="widget__title">{{ widget.title }}</h3>
+      <span v-if="knowledge?.verified" class="widget__verified" :title="`Uses the verified query “${verifiedTitle}” as is`"><Icon name="verified" :size="12" /> Verified</span>
       <span v-if="loading" class="spinner spinner--sm" aria-label="Loading" />
       <span class="toolbar__spacer" />
       <div class="widget__tools">
@@ -179,6 +190,14 @@ const isTable = computed(() => props.widget.type === "table" || (props.widget.ty
       </table>
     </div>
 
+    <p v-if="notes.length" class="widget__notes">
+      <template v-for="(k, n) in notes" :key="k.id"
+        ><span v-if="n" aria-hidden="true"> · </span><span :class="{ 'widget__caveat': k.kind === 'caveat' }"
+          ><Icon v-if="k.kind === 'caveat'" name="alert" :size="11" /> {{ k.title }}</span
+        ></template
+      >
+    </p>
+
     <footer v-if="data && widget.type === 'table' && pageCount > 1" class="widget__foot">
       <span class="faint">{{ data.rows.length }}{{ data.truncated ? "+" : "" }} rows</span>
       <span class="toolbar__spacer" />
@@ -224,6 +243,31 @@ const isTable = computed(() => props.widget.type === "table" || (props.widget.ty
   color: var(--color-text-muted);
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
+}
+.widget__verified {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--color-success-soft);
+  color: var(--color-success);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-strong);
+}
+.widget__notes {
+  margin: var(--space-2) 0 0;
+  color: var(--color-text-faint);
+  font-size: var(--text-xs);
+}
+.widget__caveat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  color: var(--color-warning);
+}
+.widget__caveat :deep(svg) {
+  align-self: center;
 }
 .widget__tools {
   display: flex;

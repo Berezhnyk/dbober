@@ -9,6 +9,7 @@ import { aggregate, describeAzureQuery, fillODataParams, neededProperties, parse
 import { AzureStorageService, azuriteConnectionString } from "../src/azure.ts";
 import { SecretBox } from "../src/crypto.ts";
 import { MySqlService } from "../src/mysql.ts";
+import { KnowledgeService } from "../src/knowledge.ts";
 import { fillQueryParams, ProjectService } from "../src/projects.ts";
 import { normalizeSpec } from "../src/reports.ts";
 import { draftModel, parseModel } from "../src/semantic.ts";
@@ -210,7 +211,7 @@ describe("Azure tables in projects (Azurite)", { skip: host ? false : "set DBOBE
   const table = `Fleet${Date.now().toString(36)}`;
   const project = store.createProject({ name: "Fleet", connections: [{ connectionId: conn.id, alias: "iot", database: null }] });
   const user = { id: `project:${project.id}`, name: "You", roles: ["member"], projectId: project.id } as AgentUser;
-  const { tools } = createInsightsTools({ store, projects, agentMaxRows: 50 });
+  const { tools } = createInsightsTools({ store, projects, knowledge: new KnowledgeService(store, projects), agentMaxRows: 50 });
   const tool = (name: string) => tools.find((t) => t.name === name) as ToolDefinition<any>;
   const ctx = { user, sessionId: "s1", progress() {}, signal: new AbortController().signal } as unknown as ToolContext;
   const text = (r: unknown) => (typeof r === "string" ? r : (r as { text: string }).text);

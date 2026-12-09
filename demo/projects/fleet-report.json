@@ -66,7 +66,11 @@
             "agg": "count"
           }
         ]
-      }
+      },
+      "basedOn": [
+        "@low-battery-def",
+        "@battery-rounding"
+      ]
     },
     {
       "id": "avg_temp",
@@ -84,8 +88,12 @@
             "agg": "avg",
             "property": "Temperature"
           }
-        ]
-      }
+        ],
+        "filter": "Online eq true"
+      },
+      "basedOn": [
+        "@stale-readings"
+      ]
     },
     {
       "id": "temp_by_city",
@@ -115,8 +123,12 @@
             "agg": "max",
             "property": "Temperature"
           }
-        ]
-      }
+        ],
+        "filter": "Online eq true"
+      },
+      "basedOn": [
+        "@stale-readings"
+      ]
     },
     {
       "id": "by_city",
@@ -186,7 +198,11 @@
           "LastSeen"
         ],
         "orderBy": "Battery"
-      }
+      },
+      "basedOn": [
+        "@low-battery-def",
+        "@battery-rounding"
+      ]
     }
   ]
 }

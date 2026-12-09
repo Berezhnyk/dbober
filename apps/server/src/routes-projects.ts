@@ -1,12 +1,13 @@
 import { Hono } from "hono";
 import { DbError, errorBody, toDbError } from "./mysql.ts";
+import type { KnowledgeService } from "./knowledge.ts";
 import { fillQueryParams, type ProjectService } from "./projects.ts";
 import { ReportSpecError } from "./reports.ts";
 import type { Store } from "./store.ts";
 import type { ReportParam, ReportQuery, ReportSpec } from "./types.ts";
 
 /** Projects, semantic model versions and reports. Mounted under /api. */
-export function createProjectsApi({ store, projects }: { store: Store; projects: ProjectService }) {
+export function createProjectsApi({ store, projects, knowledge }: { store: Store; projects: ProjectService; knowledge: KnowledgeService }) {
   const api = new Hono();
 
   api.onError((error, c) => {
@@ -68,6 +69,46 @@ export function createProjectsApi({ store, projects }: { store: Store; projects:
 
   api.post("/projects/:id/model/draft", async (c) => c.json({ yaml: await projects.draft(projects.project(c.req.param("id"))) }));
 
+  /** Adds concepts for the entities of the given YAML that no concept covers yet. Saves nothing. */
+  api.post("/projects/:id/model/draft-concepts", async (c) => {
+    const project = projects.project(c.req.param("id"));
+    const { yaml } = (await c.req.json()) as { yaml?: string };
+    return c.json({ yaml: await projects.draftConcepts(project, String(yaml ?? "")) });
+  });
+
+  // Knowledge -----------------------------------------------------------------------
+
+  api.get("/projects/:id/knowledge", (c) => {
+    const project = projects.project(c.req.param("id"));
+    const q = c.req.query("q");
+    if (q) return c.json(knowledge.search(project, q, { limit: 50, includeDrafts: true }).map((h) => ({ ...h.item, snippet: h.snippet })));
+    return c.json(store.listKnowledge(project.id, { status: c.req.query("status"), kind: c.req.query("kind") }));
+  });
+
+  api.post("/projects/:id/knowledge", async (c) => {
+    const project = projects.project(c.req.param("id"));
+    const body = (await c.req.json()) as Record<string, unknown>;
+    return c.json(knowledge.create(project, { status: "approved", ...body }, { author: "person" }), 201);
+  });
+
+  api.get("/projects/:id/knowledge/:item", (c) => {
+    const project = projects.project(c.req.param("id"));
+    const item = knowledge.item(project, c.req.param("item"));
+    return c.json({ item, revisions: store.knowledgeRevisions(item.id), citedBy: knowledge.citedBy(project, item.id) });
+  });
+
+  api.put("/projects/:id/knowledge/:item", async (c) => {
+    const project = projects.project(c.req.param("id"));
+    const { note, ...body } = (await c.req.json()) as Record<string, unknown> & { note?: string };
+    return c.json(knowledge.update(project, c.req.param("item"), body, String(note ?? "")));
+  });
+
+  api.delete("/projects/:id/knowledge/:item", (c) => {
+    const project = projects.project(c.req.param("id"));
+    store.deleteKnowledge(knowledge.item(project, c.req.param("item")).id);
+    return c.body(null, 204);
+  });
+
   api.get("/projects/:id/conversations", (c) => c.json(store.listConversations(projects.project(c.req.param("id")).id)));
 
   /**
@@ -108,6 +149,9 @@ export function createProjectsApi({ store, projects }: { store: Store; projects:
     if (!store.deleteReport(c.req.param("id"))) throw new DbError("Report not found", { status: 404 });
     return c.body(null, 204);
   });
+
+  /** The knowledge a report cites: items, which widgets use their verified query as is, and what changed since. */
+  api.get("/reports/:id/knowledge", (c) => c.json(knowledge.reportKnowledge(report(c.req.param("id")))));
 
   api.get("/reports/:id/versions", (c) => c.json(store.listReportVersions(report(c.req.param("id")).id)));
 

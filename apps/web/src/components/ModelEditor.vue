@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { api, type ModelProblem, type ModelVersion, type ModelVersionSummary, type Project } from "../lib/api.ts";
 import { diffLines, withContext } from "../lib/diff.ts";
 import { errorText, loadProjects, toast } from "../lib/state.ts";
+import ConceptsEditor from "./ConceptsEditor.vue";
 import Icon from "./Icon.vue";
 import YamlEditor from "./YamlEditor.vue";
 
@@ -11,6 +12,8 @@ import YamlEditor from "./YamlEditor.vue";
  * compared with the editor and restored. Conversations use the latest valid version.
  */
 const props = defineProps<{ project: Project; focusVersion?: number }>();
+/** YAML text, or the visual editor for concepts. Both edit the same text. */
+const mode = defineModel<"yaml" | "concepts">("mode", { default: "yaml" });
 
 const text = ref("");
 const current = ref<ModelVersion | null>(null);
@@ -138,6 +141,12 @@ const diffStats = computed(() => {
   return { add: all.filter((l) => l.kind === "add").length, del: all.filter((l) => l.kind === "del").length };
 });
 
+function goto(p: ModelProblem) {
+  if (!p.line) return;
+  if (mode.value !== "yaml") mode.value = "yaml";
+  void nextTick(() => editor.value?.goto(p.line!));
+}
+
 function when(iso: string) {
   const d = new Date(iso);
   return d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -148,7 +157,10 @@ function when(iso: string) {
   <div class="model">
     <div class="model__main">
       <div class="toolbar model__bar">
-        <strong>Semantic model</strong>
+        <div class="segmented" role="tablist" aria-label="Model view">
+          <button class="segmented__item" type="button" role="tab" :aria-selected="mode === 'yaml'" @click="mode = 'yaml'"><Icon name="code" :size="13" /> YAML</button>
+          <button class="segmented__item" type="button" role="tab" :aria-selected="mode === 'concepts'" @click="mode = 'concepts'"><Icon name="graph" :size="13" /> Concepts</button>
+        </div>
         <span v-if="current" class="badge">v{{ current.version }}</span>
         <span v-if="dirty" class="badge badge--warning">unsaved changes</span>
         <span v-else-if="current && !current.valid" class="badge badge--danger">has errors</span>
@@ -177,7 +189,8 @@ function when(iso: string) {
         </div>
       </div>
 
-      <div class="model__editor" :class="{ 'model__editor--split': viewing }">
+      <ConceptsEditor v-if="mode === 'concepts'" v-model="text" :project="project" :problems="problems" @yaml="mode = 'yaml'" />
+      <div v-else class="model__editor" :class="{ 'model__editor--split': viewing }">
         <YamlEditor ref="editor" v-model="text" :problems="problems" @save="save" />
         <section v-if="viewing" class="model__side" :aria-label="`Version ${viewing.version}`">
           <div class="toolbar model__side-bar">
@@ -222,7 +235,7 @@ function when(iso: string) {
         </div>
         <ul v-if="problems.length" class="problems__list scroll">
           <li v-for="(p, i) in problems" :key="i">
-            <button class="problem" type="button" @click="p.line && editor?.goto(p.line)">
+            <button class="problem" type="button" @click="goto(p)">
               <span class="problem__sev" :class="`problem__sev--${p.severity}`">{{ p.severity }}</span>
               <span class="problem__line mono faint">{{ p.line ? `line ${p.line}` : "" }}</span>
               <span class="problem__msg">{{ p.message }}</span>

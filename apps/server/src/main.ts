@@ -11,6 +11,7 @@ import { PasswordAuth } from "./auth.ts";
 import { config } from "./config.ts";
 import { SecretBox } from "./crypto.ts";
 import { MySqlService } from "./mysql.ts";
+import { KnowledgeService } from "./knowledge.ts";
 import { ProjectService } from "./projects.ts";
 import { createApi } from "./routes.ts";
 import { createProjectsApi } from "./routes-projects.ts";
@@ -25,7 +26,9 @@ const azure = new AzureStorageService(store);
 const auth = new PasswordAuth(config.password);
 const agent = createAgent({ store, db, azure, auth, ...config });
 const projects = new ProjectService(store, db, azure, { maxRows: config.maxRows, queryTimeoutMs: config.queryTimeoutMs, azureScanLimit: config.azureScanLimit });
-const insights = createInsightsAgent({ store, db, projects, auth, ...config });
+const knowledge = new KnowledgeService(store, projects);
+projects.onModelSaved = (project) => knowledge.reindex(project);
+const insights = createInsightsAgent({ store, db, projects, knowledge, auth, ...config });
 
 const app = new Hono();
 app.use("*", secureHeaders({ crossOriginEmbedderPolicy: false, contentSecurityPolicy: undefined }));
@@ -63,7 +66,7 @@ app.use("/api/*", async (c, next) => {
   if (!auth.isAuthenticated(c)) return c.json({ error: "Sign in first.", code: "unauthorized" }, 401);
   await next();
 });
-app.route("/api", createProjectsApi({ store, projects }));
+app.route("/api", createProjectsApi({ store, projects, knowledge }));
 app.route("/api", createApi({ store, db, azure, maxRows: config.maxRows, queryTimeoutMs: config.queryTimeoutMs }));
 
 // The built web UI, served from the same origin.

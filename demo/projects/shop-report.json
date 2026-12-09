@@ -21,7 +21,10 @@
       "query": {
         "connection": "shop",
         "sql": "SELECT SUM(total) AS revenue FROM orders WHERE placed_at >= {{start}} AND status NOT IN ('cancelled','refunded')"
-      }
+      },
+      "basedOn": [
+        "@revenue-rule"
+      ]
     },
     {
       "id": "orders",
@@ -47,7 +50,10 @@
       "query": {
         "connection": "shop",
         "sql": "SELECT SUM(total) / NULLIF(COUNT(*), 0) AS aov FROM orders WHERE placed_at >= {{start}} AND status NOT IN ('cancelled','refunded')"
-      }
+      },
+      "basedOn": [
+        "@revenue-rule"
+      ]
     },
     {
       "id": "cancellations",
@@ -78,8 +84,13 @@
       "currency": "USD",
       "query": {
         "connection": "shop",
-        "sql": "SELECT DATE_FORMAT(placed_at, '%Y-%m') AS month, SUM(total) AS revenue FROM orders WHERE status NOT IN ('cancelled','refunded') GROUP BY month ORDER BY month"
-      }
+        "sql": "SELECT DATE_FORMAT(placed_at, '%Y-%m') AS month, SUM(total) AS revenue, COUNT(*) AS orders\nFROM orders\nWHERE placed_at >= {{start}} AND status NOT IN ('cancelled','refunded')\nGROUP BY month\nORDER BY month"
+      },
+      "verifiedQuery": "@monthly-revenue",
+      "basedOn": [
+        "@revenue-rule",
+        "@region-caveat"
+      ]
     },
     {
       "id": "status",
@@ -114,7 +125,10 @@
       "query": {
         "connection": "shop",
         "sql": "SELECT CONCAT(YEAR(o.placed_at), '-Q', QUARTER(o.placed_at)) AS quarter, c.country, SUM(o.total) AS revenue FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status NOT IN ('cancelled','refunded') GROUP BY quarter, c.country ORDER BY quarter, c.country"
-      }
+      },
+      "basedOn": [
+        "@revenue-rule"
+      ]
     },
     {
       "id": "note",
@@ -125,7 +139,10 @@
       "query": {
         "connection": "shop",
         "sql": "SELECT COUNT(*) AS orders, COUNT(DISTINCT customer_id) AS customers FROM orders WHERE placed_at >= {{start}}"
-      }
+      },
+      "basedOn": [
+        "@revenue-rule"
+      ]
     },
     {
       "id": "top",
@@ -135,7 +152,10 @@
       "query": {
         "connection": "shop",
         "sql": "SELECT p.name AS product, cat.name AS category, SUM(i.quantity) AS units, SUM(i.quantity * i.unit_price) AS revenue FROM order_items i JOIN orders o ON o.id = i.order_id JOIN products p ON p.id = i.product_id JOIN categories cat ON cat.id = p.category_id WHERE o.placed_at >= {{start}} AND o.status NOT IN ('cancelled','refunded') GROUP BY p.id, p.name, cat.name ORDER BY revenue DESC"
-      }
+      },
+      "basedOn": [
+        "@revenue-rule"
+      ]
     }
   ]
 }

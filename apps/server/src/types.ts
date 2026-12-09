@@ -370,6 +370,10 @@ export interface Project {
   /** Latest semantic model version number, 0 when there is none. */
   modelVersion: number;
   reportCount: number;
+  /** Approved knowledge items. */
+  knowledgeCount: number;
+  /** Knowledge drafts waiting for review (mostly proposed by the assistant). */
+  knowledgeDrafts: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -457,6 +461,10 @@ interface WidgetBase {
   /** Grid columns out of 12. */
   width?: number;
   query?: ReportQuery;
+  /** Knowledge items (rules, definitions, caveats) the widget relies on. */
+  basedOn?: string[];
+  /** The verified query (a knowledge item id) this widget's query comes from. */
+  verifiedQuery?: string;
 }
 
 export interface TextWidget extends WidgetBase {
@@ -545,4 +553,66 @@ export interface ConversationMeta {
   projectId: string;
   modelVersion: number | null;
   createdAt: string;
+}
+
+// Knowledge ---------------------------------------------------------------------------------
+
+export type KnowledgeKind = "rule" | "definition" | "caveat" | "query" | "note";
+export type KnowledgeStatus = "draft" | "approved" | "archived";
+
+/**
+ * A rule's check: queries on these entities' tables should contain this text (e.g. a filter).
+ * With `when`, only queries that also contain that text are checked (e.g. ones that sum `total`).
+ */
+export interface KnowledgeEnforce {
+  entities: string[];
+  contains: string;
+  when?: string;
+}
+
+export interface KnowledgeInput {
+  kind: KnowledgeKind;
+  title: string;
+  /** Markdown. For a verified query, the question it answers. */
+  body: string;
+  tags?: string[];
+  /** Concept names from the semantic model. */
+  concepts?: string[];
+  /** Entity names from the semantic model. */
+  entities?: string[];
+  status?: KnowledgeStatus;
+  /** Pinned rules and caveats go into every conversation. */
+  pinned?: boolean;
+  /** Verified queries: the query and the parameters its placeholders use. */
+  query?: ReportQuery;
+  params?: ReportParam[];
+  /** Rules: what a query must contain when it reads these entities. */
+  enforce?: KnowledgeEnforce;
+}
+
+export interface KnowledgeItem extends Required<Pick<KnowledgeInput, "kind" | "title" | "body" | "tags" | "concepts" | "entities" | "status" | "pinned">> {
+  id: string;
+  projectId: string;
+  query?: ReportQuery;
+  params?: ReportParam[];
+  enforce?: KnowledgeEnforce;
+  author: "person" | "assistant";
+  /** The conversation that proposed it. */
+  sessionId: string | null;
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KnowledgeRevision {
+  revision: number;
+  note: string;
+  item: KnowledgeItem;
+  changedAt: string;
+}
+
+export interface KnowledgeHit {
+  item: KnowledgeItem;
+  /** A short excerpt of the body; matched words sit between \u0001 and \u0002. */
+  snippet: string;
 }

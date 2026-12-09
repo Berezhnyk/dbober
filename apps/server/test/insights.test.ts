@@ -12,6 +12,7 @@ import { createInsightsTools, insightsPrompt } from "../src/agent-insights.ts";
 import { SecretBox } from "../src/crypto.ts";
 import { AzureStorageService } from "../src/azure.ts";
 import { MySqlService } from "../src/mysql.ts";
+import { KnowledgeService } from "../src/knowledge.ts";
 import { ProjectService } from "../src/projects.ts";
 import { Store } from "../src/store.ts";
 
@@ -28,7 +29,9 @@ describe("insights tools", { skip: match ? false : "set DBOBER_TEST_MYSQL=user:p
   const shop = store.createConnection({ ...base, name: "shop", database: "shop" });
   const other = store.createConnection({ ...base, name: "other" });
   const project = store.createProject({ name: "Shop", connections: [{ connectionId: shop.id, alias: "shop", database: "shop" }] });
-  const { tools, hooks } = createInsightsTools({ store, projects, agentMaxRows: 50 });
+  const knowledge = new KnowledgeService(store, projects);
+  projects.onModelSaved = (p) => knowledge.reindex(p);
+  const { tools, hooks } = createInsightsTools({ store, projects, knowledge, agentMaxRows: 50 });
   const tool = (name: string) => tools.find((t) => t.name === name) as ToolDefinition<any>;
   const agentUser: AgentUser = { id: `project:${project.id}`, name: "You", roles: ["member"], projectId: project.id };
   const ctx = { user: agentUser, sessionId: "s1", progress() {}, signal: new AbortController().signal } as unknown as ToolContext;
@@ -75,8 +78,52 @@ describe("insights tools", { skip: match ? false : "set DBOBER_TEST_MYSQL=user:p
     assert.match(text(saved), /version 2/);
   });
 
+  const knowledgeIds = new Map<string, string>();
+
+  test("the demo knowledge is valid and the assistant can find, read and add to it", async () => {
+    for (const { key, ...item } of JSON.parse(demo("shop-knowledge.json")) as { key: string }[])
+      knowledgeIds.set(key, knowledge.create(project, { status: "approved", ...item }, { author: "person" }).id);
+
+    const ontology = text(await tool("get_ontology").execute({ concept: "client" }, ctx));
+    assert.match(ontology, /"name": "Customer"/);
+    const found = text(await tool("search_knowledge").execute({ query: "monthly revenue" }, ctx));
+    assert.match(found, new RegExp(`\\[Monthly revenue\\]\\(#knowledge/${knowledgeIds.get("monthly-revenue")}\\)`));
+    assert.match(text(await tool("get_knowledge").execute({ id: knowledgeIds.get("fiscal-year") }, ctx)), /calendar year/);
+
+    const { prompt } = insightsPrompt(store, project.id, projects, knowledge);
+    assert.match(prompt, /Revenue leaves out cancelled and refunded orders/, "pinned rules are in the prompt");
+    assert.match(prompt, /Customer/, "concepts are in the prompt");
+
+    const proposed = await tool("propose_knowledge").execute({ kind: "caveat", title: "Test orders exist", body: "Orders by staff are tests.", concepts: ["Order"] }, ctx);
+    const item = store.listKnowledge(project.id).find((i) => i.title === "Test orders exist")!;
+    assert.equal(item.author, "assistant");
+    assert.equal(item.status, "approved");
+    assert.equal(item.sessionId, "s1");
+    assert.match(text(proposed), new RegExp(`#knowledge/${item.id}`));
+    const refused = await tool("propose_knowledge").execute({ kind: "rule", title: "x", body: "", concepts: ["Unicorn"] }, ctx);
+    assert.equal((refused as { isError?: boolean }).isError, true);
+  });
+
+  test("queries that break a rule come back with a warning", async () => {
+    const out = text(await tool("run_query").execute({ connection: "shop", sql: "SELECT SUM(total) AS revenue FROM orders" }, ctx));
+    assert.match(out, /Revenue leaves out cancelled and refunded orders/);
+    const fine = text(await tool("run_query").execute({ connection: "shop", sql: "SELECT SUM(total) AS revenue FROM orders WHERE status NOT IN ('cancelled','refunded')" }, ctx));
+    assert.doesNotMatch(fine, /Rule "/);
+  });
+
+  test("verified queries are run before they are saved", async () => {
+    const bad = await tool("save_verified_query").execute({ title: "Broken", body: "", query: { connection: "shop", sql: "SELECT nope FROM orders" } }, ctx);
+    assert.equal((bad as { isError?: boolean }).isError, true);
+    const ok = await tool("save_verified_query").execute(
+      { title: "Orders per status", body: "Counts", query: { connection: "shop", sql: "SELECT status, COUNT(*) AS n FROM orders WHERE placed_at >= {{start}} GROUP BY status" }, params: [{ name: "start", type: "date", default: "2026-01-01" }] },
+      ctx,
+    );
+    assert.match(text(ok), /Saved verified query/);
+  });
+
   test("create_report runs every widget first and saves a working report", async () => {
-    const spec = JSON.parse(demo("shop-report.json"));
+    // The demo report cites knowledge as "@key"; the seed script swaps in the ids.
+    const spec = JSON.parse(demo("shop-report.json"), (_key, v) => (typeof v === "string" && v.startsWith("@") ? (knowledgeIds.get(v.slice(1)) ?? v) : v));
     const bad = structuredClone(spec);
     bad.widgets[0].query.sql = "SELECT nope FROM orders";
     const refused = await tool("create_report").execute({ spec: bad }, ctx);
@@ -94,5 +141,10 @@ describe("insights tools", { skip: match ? false : "set DBOBER_TEST_MYSQL=user:p
 
     const updated = await tool("update_report").execute({ report_id: report.id, spec: { ...spec, title: "Sales" }, summary: "shorter title" }, ctx);
     assert.match(text(updated), /version 2/);
+
+    const rk = knowledge.reportKnowledge(store.getReport(report.id)!);
+    assert.equal(rk.verified.trend, true, "the trend chart uses the verified query as is");
+    const ghost = await tool("update_report").execute({ report_id: report.id, spec: { ...spec, widgets: [{ ...spec.widgets[0], basedOn: ["nope"] }] }, summary: "x" }, ctx);
+    assert.equal((ghost as { isError?: boolean }).isError, true);
   });
 });
