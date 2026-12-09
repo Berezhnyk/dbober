@@ -80,8 +80,10 @@ onMounted(() => {
 .error {
   color: var(--color-danger);
 }
+/* The app keeps body from scrolling (it lays out panes itself), so this page scrolls on its own. */
 .page {
-  min-height: 100vh;
+  height: 100%;
+  overflow-y: auto;
   background: var(--color-canvas);
 }
 .brand {
@@ -96,6 +98,10 @@ onMounted(() => {
 @media print {
   .brand {
     display: none;
+  }
+  .page {
+    height: auto;
+    overflow: visible;
   }
 }
 </style>
