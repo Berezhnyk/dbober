@@ -244,6 +244,30 @@ export class Store {
     return this.getConnection(id);
   }
 
+  /** Copies a connection with all its settings and its encrypted secret. History and saved queries stay with the original. */
+  duplicateConnection(id: string, name?: string): Connection | undefined {
+    const source = this.getConnection(id);
+    if (!source) return undefined;
+    const copyId = randomUUID();
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, ssl, azure, created_at, updated_at)
+         SELECT ?, kind, ?, host, port, user, password, database, color, read_only, ssl, azure, ?, ? FROM connections WHERE id = ?`,
+      )
+      .run(copyId, name?.trim() || this.copyName("connections", source.name), now, now, id);
+    return this.getConnection(copyId);
+  }
+
+  /** "Name (copy)", or "Name (copy 2)" and so on when that is taken. */
+  private copyName(table: "connections" | "projects", name: string): string {
+    const base = name.replace(/ \(copy(?: \d+)?\)$/, "");
+    const taken = new Set((this.db.prepare(`SELECT name FROM ${table}`).all() as Row[]).map((r) => String(r.name)));
+    let candidate = `${base} (copy)`;
+    for (let n = 2; taken.has(candidate); n++) candidate = `${base} (copy ${n})`;
+    return candidate;
+  }
+
   deleteConnection(id: string): boolean {
     this.db.prepare("DELETE FROM history WHERE connection_id = ?").run(id);
     this.db.prepare("UPDATE saved_queries SET connection_id = NULL WHERE connection_id = ?").run(id);
@@ -348,6 +372,81 @@ export class Store {
       this.db.exec("ROLLBACK");
       throw error;
     }
+  }
+
+  /**
+   * Copies a project: settings, connection links, every semantic model version, knowledge items with
+   * their revisions, and reports with their versions. Ids inside report specs and knowledge snapshots
+   * are pointed at the copies. Conversations are not copied.
+   */
+  duplicateProject(id: string, name?: string): Project | undefined {
+    const source = this.getProject(id);
+    if (!source) return undefined;
+    const copyId = randomUUID();
+    const now = new Date().toISOString();
+    const ids = new Map<string, string>([[id, copyId]]);
+    const remap = (json: string) => {
+      let out = json;
+      for (const [from, to] of ids) out = out.split(from).join(to);
+      return out;
+    };
+    this.db.exec("BEGIN");
+    try {
+      this.db
+        .prepare("INSERT INTO projects (id, name, description, color, created_at, updated_at) SELECT ?, ?, description, color, ?, ? FROM projects WHERE id = ?")
+        .run(copyId, name?.trim() || this.copyName("projects", source.name), now, now, id);
+      this.db
+        .prepare("INSERT INTO project_connections (project_id, connection_id, alias, database, position) SELECT ?, connection_id, alias, database, position FROM project_connections WHERE project_id = ?")
+        .run(copyId, id);
+      this.db
+        .prepare(
+          "INSERT INTO model_versions (project_id, version, yaml, message, valid, problems, created_at) SELECT ?, version, yaml, message, valid, problems, created_at FROM model_versions WHERE project_id = ?",
+        )
+        .run(copyId, id);
+
+      const items = this.db.prepare("SELECT id FROM knowledge WHERE project_id = ?").all(id) as Row[];
+      for (const r of items) ids.set(String(r.id), randomUUID());
+      const reports = this.db.prepare("SELECT id FROM reports WHERE project_id = ?").all(id) as Row[];
+      for (const r of reports) ids.set(String(r.id), randomUUID());
+
+      const copyItem = this.db.prepare(
+        `INSERT INTO knowledge (id, project_id, kind, title, body, tags, concepts, entities, status, pinned, query, params, enforce, author, session_id, revision, created_at, updated_at)
+         SELECT ?, ?, kind, title, body, tags, concepts, entities, status, pinned, query, params, enforce, author, NULL, revision, created_at, updated_at FROM knowledge WHERE id = ?`,
+      );
+      const revisions = this.db.prepare("SELECT * FROM knowledge_revisions WHERE item_id = ?");
+      const addRevision = this.db.prepare("INSERT INTO knowledge_revisions (item_id, revision, note, snapshot, changed_at) VALUES (?, ?, ?, ?, ?)");
+      const copyFts = this.db.prepare(
+        "INSERT INTO knowledge_fts (title, body, tags, terms, item_id, project_id) SELECT title, body, tags, terms, ?, ? FROM knowledge_fts WHERE item_id = ?",
+      );
+      for (const r of items) {
+        const from = String(r.id);
+        const to = ids.get(from)!;
+        copyItem.run(to, copyId, from);
+        for (const rev of revisions.all(from) as Row[]) {
+          const snapshot = JSON.parse(remap(String(rev.snapshot))) as KnowledgeItem;
+          snapshot.sessionId = null;
+          addRevision.run(to, rev.revision as number, rev.note as string, JSON.stringify(snapshot), rev.changed_at as string);
+        }
+        copyFts.run(to, copyId, from);
+      }
+
+      const reportRow = this.db.prepare("SELECT * FROM reports WHERE id = ?");
+      const addReport = this.db.prepare("INSERT INTO reports (id, project_id, version, spec, session_id, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?)");
+      const reportVersions = this.db.prepare("SELECT * FROM report_versions WHERE report_id = ?");
+      const addReportVersion = this.db.prepare("INSERT INTO report_versions (report_id, version, spec, message, created_at) VALUES (?, ?, ?, ?, ?)");
+      for (const r of reports) {
+        const from = String(r.id);
+        const to = ids.get(from)!;
+        const row = reportRow.get(from) as Row;
+        addReport.run(to, copyId, row.version as number, remap(String(row.spec)), row.created_at as string, row.updated_at as string);
+        for (const v of reportVersions.all(from) as Row[]) addReportVersion.run(to, v.version as number, remap(String(v.spec)), v.message as string, v.created_at as string);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return this.getProject(copyId);
   }
 
   deleteProject(id: string): boolean {

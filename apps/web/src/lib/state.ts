@@ -178,6 +178,30 @@ export async function loadProjects() {
   if (state.activeTabId && !state.tabs.some((t) => t.id === state.activeTabId)) state.activeTabId = state.tabs[0]?.id ?? null;
 }
 
+/** Copies a saved connection (secret included) and opens the copy for editing. */
+export async function duplicateConnection(c: Connection) {
+  try {
+    const copy = await api.duplicateConnection(c.id);
+    await loadConnections();
+    state.connectionDialog = { mode: "edit", connection: copy };
+    toast(`Duplicated "${c.name}" as "${copy.name}".`, "success");
+  } catch (error) {
+    toast(errorText(error), "danger");
+  }
+}
+
+/** Copies a project with its model history, knowledge and reports, and opens the copy. */
+export async function duplicateProject(p: Project) {
+  try {
+    const copy = await api.projects.duplicate(p.id);
+    await loadProjects();
+    openProjectTab(copy.id);
+    toast(`Duplicated "${p.name}" as "${copy.name}". Conversations were not copied.`, "success");
+  } catch (error) {
+    toast(errorText(error), "danger");
+  }
+}
+
 export function projectById(id: string | null | undefined) {
   return state.projects.find((p) => p.id === id);
 }
