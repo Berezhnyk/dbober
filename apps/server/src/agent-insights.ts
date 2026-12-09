@@ -15,11 +15,11 @@ import {
 } from "@klymbak/server";
 import type { PasswordAuth } from "./auth.ts";
 import { DbError, toDbError, type MySqlService } from "./mysql.ts";
-import type { ProjectService } from "./projects.ts";
-import { fillParams, ReportSpecError } from "./reports.ts";
+import { fillQueryParams, type ProjectService } from "./projects.ts";
+import { ReportSpecError } from "./reports.ts";
 import { hasErrors, modelSummary, parseModel } from "./semantic.ts";
 import type { Store } from "./store.ts";
-import type { Project, ReportSpec, WidgetData } from "./types.ts";
+import type { Project, ReportQuery, ReportSpec, WidgetData } from "./types.ts";
 
 export interface InsightsDeps {
   store: Store;
@@ -41,7 +41,8 @@ const BASE_PROMPT = `You are DBober's data analyst. You help people get insights
 How to work:
 - The semantic model is the agreed meaning of the data. Use its measures, metrics and glossary definitions instead of inventing your own (if "revenue" is SUM(total) on paid orders, use exactly that). Quote the measure or metric you used.
 - If you do not have the model in front of you, call get_semantic_model first.
-- Entities say which connection alias and table they live on. Write MySQL 8 SQL against those tables and run it with run_query. Read-only only: you cannot change data.
+- Entities say which connection alias and table they live on. For MySQL connections, write MySQL 8 SQL against those tables and run it with run_query. Read-only only: you cannot change data.
+- Azure Storage connections (entities with source: azure) have no SQL. Query them with run_query using table, an optional OData filter, groupBy and measures instead of sql. DBober reads the matching entities (up to a scan limit) and aggregates them itself, so always narrow with a filter on PartitionKey or Timestamp when you can, and say so when a result is marked partial. You cannot join an Azure table with anything else in one query: run two queries and combine the answers yourself.
 - If a question needs a table or column the model does not describe, use list_tables and describe_table, answer carefully, and say the model does not cover it. Offer to extend the model with propose_model_change.
 - Answer in business terms first (the number, the trend, what stands out), then show how you got it. Round sensibly and name units and time ranges.
 - When a result is worth seeing as a chart, pass visualize to run_query.
@@ -60,6 +61,11 @@ Report spec (JSON):
     { "id": "notes", "type": "text", "markdown": "Paid orders since {{start}}: **{{orders}}**", "query": { ... } },
     { "id": "top", "type": "table", "title": "Top customers", "query": { ... }, "pageSize": 10 }
   ] }
+Azure Table queries use the same widgets, with a different query:
+    { "connection": "<azure alias>", "table": "Devices", "filter": "PartitionKey eq {{site}} and Timestamp ge {{start}}",
+      "groupBy": ["Timestamp:day", "Model"], "measures": [{ "name": "devices", "agg": "count" }, { "name": "avg_temp", "agg": "avg", "property": "Temperature" }],
+      "orderBy": "devices desc", "limit": 20 }
+  groupBy entries are property names, or property:bucket (hour, day, week, month, year) for time buckets; the output column of "Timestamp:day" is "Timestamp_day". Measures: count, count_distinct, sum, avg, min, max (all but count need property). Without measures, the query lists entities (use select for the columns). {{param}} placeholders inside an OData filter become quoted OData literals (datetime'...' for date params), so do not quote them yourself.
 Chart kinds: line, bar, area, pie, donut. Formats: number, integer, currency, percent (0.25 = 25%), text, date. A text widget's {{column}} placeholders read the first row of its query. width is out of 12 (default 12).`;
 
 function projectOf(user: AgentUser): string {
@@ -109,12 +115,13 @@ export function createInsightsTools({ store, projects, agentMaxRows }: Pick<Insi
   const listTables = defineTool({
     name: "list_tables",
     label: "List tables",
-    description: "Tables and views in a database of a project connection (the connection's default database when omitted).",
+    description: "Tables and views in a database of a project connection (the connection's default database when omitted). For an Azure Storage connection, its tables.",
     readOnly: true,
     parameters: Type.Object({ connection: connectionArg, database: Type.Optional(Type.String()) }),
     execute: async ({ connection, database }, ctx) => {
       try {
         const pc = projects.resolve(project(ctx.user), connection);
+        if (projects.kindOf(pc) === "azure-storage") return (await projects.azureTables(pc)).join("\n") || "No tables.";
         const db = database ?? pc.database;
         if (!db) return { text: "Name the database: this connection has no default.", isError: true };
         const tables = await projects.tables(pc, db);
@@ -128,12 +135,20 @@ export function createInsightsTools({ store, projects, agentMaxRows }: Pick<Insi
   const describeTable = defineTool({
     name: "describe_table",
     label: "Describe table",
-    description: "Columns, keys and foreign keys of a table on a project connection.",
+    description: "Columns, keys and foreign keys of a table on a project connection. For an Azure table, the properties seen in a sample of its entities (Azure tables have no fixed schema).",
     readOnly: true,
     parameters: Type.Object({ connection: connectionArg, database: Type.Optional(Type.String()), table: Type.String() }),
     execute: async ({ connection, database, table }, ctx) => {
       try {
         const pc = projects.resolve(project(ctx.user), connection);
+        if (projects.kindOf(pc) === "azure-storage") {
+          const sample = await projects.sampleAzure(pc.connectionId, table);
+          if (!sample) return { text: `There is no table "${table}" on ${pc.alias}.`, isError: true };
+          return [
+            `${table} (Azure table, properties seen in the first ${sample.sampled} entities; other entities may have more)`,
+            ...[...sample.types].map(([name, type]) => `- ${name} ${type}${name === "PartitionKey" || name === "RowKey" ? " [key]" : ""}`),
+          ].join("\n");
+        }
         const db = database ?? pc.database;
         if (!db) return { text: "Name the database: this connection has no default.", isError: true };
         const t = await projects.table(pc, db, table);
@@ -151,12 +166,24 @@ export function createInsightsTools({ store, projects, agentMaxRows }: Pick<Insi
   const runQuery = defineTool({
     name: "run_query",
     label: "Run query",
-    description: `Run one read-only SQL statement on a project connection. At most ${agentMaxRows} rows come back. Pass visualize to show the result as a chart too.`,
+    description: `Run one read-only SQL statement on a MySQL project connection, or a table query (table, filter, groupBy, measures) on an Azure Storage connection. At most ${agentMaxRows} rows come back. Pass visualize to show the result as a chart too.`,
     readOnly: true,
     parameters: Type.Object({
       connection: connectionArg,
       database: Type.Optional(Type.String()),
-      sql: Type.String(),
+      sql: Type.Optional(Type.String({ description: "MySQL connections: the statement." })),
+      table: Type.Optional(Type.String({ description: "Azure connections: the table." })),
+      filter: Type.Optional(Type.String({ description: "Azure: OData filter, e.g. PartitionKey eq 'eu' and Timestamp ge datetime'2026-01-01T00:00:00Z'." })),
+      groupBy: Type.Optional(Type.Array(Type.String(), { description: "Azure: properties to group by, or property:day/week/month/... for time buckets." })),
+      measures: Type.Optional(
+        Type.Array(
+          Type.Object({ name: Type.String(), agg: Type.String({ description: "count, count_distinct, sum, avg, min or max" }), property: Type.Optional(Type.String()) }),
+          { description: "Azure: aggregations. Without measures the entities themselves are listed." },
+        ),
+      ),
+      select: Type.Optional(Type.Array(Type.String(), { description: "Azure: properties to list when there are no measures." })),
+      orderBy: Type.Optional(Type.String({ description: "Azure: an output column, optionally followed by desc." })),
+      limit: Type.Optional(Type.Number({ description: "Azure: rows to keep after sorting." })),
       visualize: Type.Optional(
         Type.Object({
           kind: Type.Union([Type.Literal("bar"), Type.Literal("line"), Type.Literal("area")]),
@@ -166,10 +193,11 @@ export function createInsightsTools({ store, projects, agentMaxRows }: Pick<Insi
         }),
       ),
     }),
-    execute: async ({ connection, database, sql, visualize }, ctx) => {
+    execute: async ({ connection, database, sql, table, filter, groupBy, measures, select, orderBy, limit, visualize }, ctx) => {
       ctx.progress("Running…");
       try {
-        const data = await projects.query(project(ctx.user), { connection, database, sql }, { maxRows: agentMaxRows });
+        const q = sql ? { connection, database, sql } : { connection, table, filter, groupBy, measures: measures as ReportQuery["measures"], select, orderBy, limit };
+        const data = await projects.query(project(ctx.user), q, { maxRows: agentMaxRows });
         const blocks: UiBlock[] = [resultTable(data)];
         if (visualize) {
           const rows = toObjects(data);
@@ -223,7 +251,7 @@ export function createInsightsTools({ store, projects, agentMaxRows }: Pick<Insi
     tools: ["propose_model_change"],
     preToolUse: ({ args, ctx }) => {
       const p = store.getProject(String(ctx.user.projectId));
-      const { problems } = parseModel(String(args.yaml ?? ""), p?.connections.map((c) => c.alias));
+      const { problems } = parseModel(String(args.yaml ?? ""), p ? projects.specConnections(p) : undefined);
       if (hasErrors(problems)) {
         return {
           decision: "deny",
@@ -244,7 +272,7 @@ export function createInsightsTools({ store, projects, agentMaxRows }: Pick<Insi
       spec.widgets.map(async (w) => {
         if (!w.query) return;
         try {
-          const data = await projects.query(p, { ...w.query, sql: fillParams(w.query.sql, spec.params ?? [], {}) }, { maxRows: 50 });
+          const data = await projects.query(p, fillQueryParams(w.query, spec, {}), { maxRows: 50 });
           const names = data.fields.map((f) => f.name);
           const need = w.type === "chart" ? [w.x, ...w.y, ...(w.series ? [w.series] : [])] : w.type === "kpi" ? [w.value, w.compare].filter(Boolean) : [];
           const missing = need.filter((n) => n && !names.includes(n!));
@@ -354,7 +382,7 @@ export function createInsightsTools({ store, projects, agentMaxRows }: Pick<Insi
 }
 
 /** The prompt for a project's conversation: base rules, the project and its latest valid model. */
-export function insightsPrompt(store: Store, projectId: string): { prompt: string; modelVersion: number | null } {
+export function insightsPrompt(store: Store, projectId: string, projects?: ProjectService): { prompt: string; modelVersion: number | null } {
   const p = store.getProject(projectId);
   if (!p) return { prompt: BASE_PROMPT, modelVersion: null };
   const model = store.getModelVersion(p.id, undefined, true);
@@ -364,7 +392,7 @@ export function insightsPrompt(store: Store, projectId: string): { prompt: strin
   });
   let modelText = "This project has no valid semantic model yet. Work from the schema and suggest a model with propose_model_change.";
   if (model) {
-    const parsed = parseModel(model.yaml).model;
+    const parsed = parseModel(model.yaml, projects?.specConnections(p)).model;
     modelText = `Semantic model, version ${model.version}${parsed ? `\n${modelSummary(parsed)}` : ""}\n\n\`\`\`yaml\n${model.yaml}\n\`\`\``;
   }
   return {
@@ -386,7 +414,7 @@ export function createInsightsAgent(deps: InsightsDeps) {
     sessionStart: ({ ctx }) => {
       const projectId = String(ctx.user.projectId ?? "");
       if (!projectId) return;
-      store.recordConversation(ctx.sessionId, projectId, insightsPrompt(store, projectId).modelVersion);
+      store.recordConversation(ctx.sessionId, projectId, insightsPrompt(store, projectId, deps.projects).modelVersion);
     },
   };
 
@@ -396,7 +424,7 @@ export function createInsightsAgent(deps: InsightsDeps) {
       description: "Ask questions about this project's data. Answers follow the semantic model, and useful answers can become reports.",
       suggestions: ["What are the key numbers this month?", "How has revenue trended over the last 12 months?", "Which customers buy the most?", "Build me a sales overview report"],
     },
-    systemPrompt: ({ user }) => insightsPrompt(store, String(user.projectId ?? "")).prompt,
+    systemPrompt: ({ user }) => insightsPrompt(store, String(user.projectId ?? ""), deps.projects).prompt,
     models: {
       custom,
       default: defaultModel
@@ -434,7 +462,8 @@ function summarize(data: WidgetData): string {
     }
     lines.push(line);
   }
-  return `${data.rows.length} row(s)${data.truncated ? " (cut off at the row limit)" : ""} in ${data.durationMs} ms.\n${header}\n${lines.join("\n")}`;
+  const scan = data.scanned != null ? ` Read ${data.scanned} entities${data.partial ? " and stopped at the scan limit, so the result is PARTIAL: narrow the filter" : ""}.` : "";
+  return `${data.rows.length} row(s)${data.truncated ? " (cut off at the row limit)" : ""} in ${data.durationMs} ms.${scan}\n${header}\n${lines.join("\n")}`;
 }
 
 function resultTable(data: WidgetData) {

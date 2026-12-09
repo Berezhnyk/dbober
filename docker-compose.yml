@@ -71,12 +71,15 @@ services:
         condition: service_started
       mysql-demo:
         condition: service_healthy
+      azurite-seed:
+        condition: service_completed_successfully
     restart: "no"
     env_file:
       - path: .env
         required: false
     environment:
       DBOBER_URL: http://dbober:8080
+      DEMO_AZURITE_HOST: azurite
       DEMO_MYSQL_ROOT_PASSWORD: ${DEMO_MYSQL_ROOT_PASSWORD:-dbober}
     command: ["node", "--disable-warning=ExperimentalWarning", "scripts/seed-demo-project.ts"]
 

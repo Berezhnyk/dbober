@@ -85,6 +85,8 @@ const numeric = (type: string) => /int|decimal|float|double|long|short|tiny|newd
 function cell(v: unknown, type: string) {
   if (v == null) return "NULL";
   if (numeric(type)) return formatValue(v, "number");
+  // Azure DateTime values come as ISO strings in UTC.
+  if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?Z$/.test(v)) return `${v.slice(0, 10)} ${v.slice(11, 16)} UTC`;
   if (typeof v === "object") return JSON.stringify(v);
   return String(v);
 }
@@ -123,7 +125,11 @@ const isTable = computed(() => props.widget.type === "table" || (props.widget.ty
     </header>
 
     <pre v-if="showSql && widget.query" class="widget__sql mono"><span class="faint">-- {{ widget.query.connection }}{{ widget.query.database ? ` / ${widget.query.database}` : "" }}</span>
-{{ widget.query.sql }}</pre>
+{{ widget.query.sql ?? data?.sql ?? `TABLE ${widget.query.table}` }}</pre>
+
+    <p v-if="data?.partial" class="widget__partial" role="note">
+      <Icon name="alert" :size="12" /> Partial: stopped after {{ data.scanned?.toLocaleString() }} entities. Narrow the filter for a complete number.
+    </p>
 
     <div v-if="error" class="notice notice--danger widget__error" role="alert">
       <Icon name="alert" />
@@ -193,6 +199,14 @@ const isTable = computed(() => props.widget.type === "table" || (props.widget.ty
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
+}
+.widget__partial {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--color-warning);
 }
 .widget--editing {
   border-style: dashed;

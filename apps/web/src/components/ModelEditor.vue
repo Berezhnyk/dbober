@@ -99,7 +99,7 @@ async function save() {
 }
 
 async function draft() {
-  if (text.value.trim() && !confirm("Replace the editor's text with a draft generated from the database schema? Nothing is saved until you save a version.")) return;
+  if (text.value.trim() && !confirm("Replace the editor's text with a draft generated from the database schemas and Azure tables? Nothing is saved until you save a version.")) return;
   drafting.value = true;
   try {
     text.value = (await api.projects.draftModel(props.project.id)).yaml;
@@ -157,8 +157,8 @@ function when(iso: string) {
         <button class="btn btn--ghost btn--sm" type="button" :disabled="drafting || !project.connections.length" title="Build a starting model from the tables of this project's connections" @click="draft">
           <span v-if="drafting" class="spinner" /><Icon v-else name="sparkles" :size="14" /> Draft from schema
         </button>
-        <button class="btn btn--ghost btn--sm" type="button" :disabled="checking || !text.trim()" title="Check tables and columns against the databases" @click="check(true)">
-          <span v-if="checking" class="spinner" /><Icon v-else name="check" :size="14" /> Check against database
+        <button class="btn btn--ghost btn--sm" type="button" :disabled="checking || !text.trim()" title="Check tables and columns against the databases (Azure tables against a sample of entities)" @click="check(true)">
+          <span v-if="checking" class="spinner" /><Icon v-else name="check" :size="14" /> Check against data
         </button>
         <input v-model="note" class="input input--sm model__note" placeholder="What changed (optional)" aria-label="Version note" :disabled="!dirty" @keydown.enter="save" />
         <button class="btn btn--primary btn--sm" type="button" :disabled="!dirty || saving" title="Save a new version (Cmd/Ctrl+S)" @click="save">
@@ -212,12 +212,12 @@ function when(iso: string) {
         <div class="problems__head">
           <template v-if="!text.trim()"><span class="faint">Empty</span></template>
           <template v-else-if="!problems.length">
-            <Icon name="check" :size="14" class="ok" /> No problems{{ liveChecked ? ", tables and columns checked against the database" : " in the structure" }}
+            <Icon name="check" :size="14" class="ok" /> No problems{{ liveChecked ? ", tables and columns checked against the data" : " in the structure" }}
           </template>
           <template v-else>
             <span v-if="errors.length" class="count count--error"><Icon name="alert" :size="13" /> {{ errors.length }} error{{ errors.length === 1 ? "" : "s" }}</span>
             <span v-if="warnings.length" class="count count--warning">{{ warnings.length }} warning{{ warnings.length === 1 ? "" : "s" }}</span>
-            <span v-if="!liveChecked" class="faint small">Structure only; check against the database to verify tables and columns.</span>
+            <span v-if="!liveChecked" class="faint small">Structure only; check against the data to verify tables and columns.</span>
           </template>
         </div>
         <ul v-if="problems.length" class="problems__list scroll">

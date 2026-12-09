@@ -1,9 +1,9 @@
 import { Hono } from "hono";
 import { DbError, errorBody, toDbError } from "./mysql.ts";
-import type { ProjectService } from "./projects.ts";
+import { fillQueryParams, type ProjectService } from "./projects.ts";
 import { ReportSpecError } from "./reports.ts";
 import type { Store } from "./store.ts";
-import type { ReportSpec } from "./types.ts";
+import type { ReportParam, ReportQuery, ReportSpec } from "./types.ts";
 
 /** Projects, semantic model versions and reports. Mounted under /api. */
 export function createProjectsApi({ store, projects }: { store: Store; projects: ProjectService }) {
@@ -70,12 +70,17 @@ export function createProjectsApi({ store, projects }: { store: Store; projects:
 
   api.get("/projects/:id/conversations", (c) => c.json(store.listConversations(projects.project(c.req.param("id")).id)));
 
-  /** Runs one read-only query on a project connection, for previewing widgets. */
+  /**
+   * Runs one widget query on a project connection, for previewing widgets: read-only SQL on MySQL,
+   * or a table query on Azure Storage. Report params are filled with their defaults (or values).
+   */
   api.post("/projects/:id/query", async (c) => {
     const project = projects.project(c.req.param("id"));
-    const body = (await c.req.json()) as { connection?: string; database?: string; sql?: string };
-    if (!body.connection || !body.sql) throw new DbError("connection and sql are required.", { status: 400 });
-    return c.json(await projects.query(project, { connection: body.connection, database: body.database, sql: body.sql }, { maxRows: 1000 }));
+    const body = (await c.req.json()) as ReportQuery & { params?: ReportParam[]; values?: Record<string, unknown> };
+    if (!body.connection || (!body.sql && !body.table)) throw new DbError("Send connection and sql (MySQL) or table (Azure Storage).", { status: 400 });
+    const { params, values, ...query } = body;
+    const filled = fillQueryParams(query, { title: "", widgets: [], params: Array.isArray(params) ? params : [] }, values ?? {});
+    return c.json(await projects.query(project, filled, { maxRows: 1000 }));
   });
 
   // Reports -------------------------------------------------------------------------

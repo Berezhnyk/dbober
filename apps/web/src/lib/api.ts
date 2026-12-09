@@ -15,6 +15,8 @@ import type {
   Project,
   ProjectInput,
   Report,
+  ReportParam,
+  ReportQuery,
   ReportSpec,
   ReportVersionSummary,
   WidgetData,
@@ -164,7 +166,8 @@ export const api = {
     validateModel: (id: string, yaml: string, live = true) => request<{ problems: ModelProblem[] }>("POST", `/projects/${enc(id)}/model/validate`, { yaml, live }),
     draftModel: (id: string) => request<{ yaml: string }>("POST", `/projects/${enc(id)}/model/draft`),
     conversations: (id: string) => request<ConversationMeta[]>("GET", `/projects/${enc(id)}/conversations`),
-    query: (id: string, q: { connection: string; database?: string; sql: string }) => request<WidgetData>("POST", `/projects/${enc(id)}/query`, q),
+    /** Runs a widget query (SQL or an Azure table query); {{params}} are filled with their defaults on the server. */
+    query: (id: string, q: ReportQuery, params: ReportParam[] = []) => request<WidgetData>("POST", `/projects/${enc(id)}/query`, { ...q, params }),
 
     reports: (id: string) => request<Report[]>("GET", `/projects/${enc(id)}/reports`),
     createReport: (id: string, spec: ReportSpec) => request<Report>("POST", `/projects/${enc(id)}/reports`, { spec }),

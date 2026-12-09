@@ -1,5 +1,9 @@
 import { LineCounter, parseDocument, stringify, type Document } from "yaml";
-import type { ModelProblem, ProjectConnection, Relations } from "./types.ts";
+import { AZURE_AGGS } from "./azure-aggregate.ts";
+import type { ConnectionKind, ModelProblem, ProjectConnection, Relations } from "./types.ts";
+
+/** A project connection as the model sees it. A bare string is a MySQL alias. */
+export type ModelConnection = string | { alias: string; kind: ConnectionKind };
 
 /**
  * DBober's semantic model: a small YAML description of what the data means, kept per project.
@@ -17,12 +21,16 @@ export interface SemanticModel {
 
 export interface SemanticEntity {
   connection: string;
-  /** "table" or "database.table". */
+  /** "sql" for MySQL tables; "azure" for Azure Storage tables, aggregated in DBober. */
+  source: "sql" | "azure";
+  /** "table" or "database.table"; for Azure, the table name. */
   table: string;
+  /** Azure: an OData filter that always applies, e.g. PartitionKey ne 'test'. */
+  filter?: string;
   description?: string;
   primary_key?: string;
-  dimensions: { name: string; column?: string; sql?: string; type?: string; description?: string }[];
-  measures: { name: string; sql: string; description?: string; format?: string }[];
+  dimensions: { name: string; column?: string; property?: string; sql?: string; type?: string; description?: string }[];
+  measures: { name: string; sql?: string; agg?: string; property?: string; description?: string; format?: string }[];
   joins: { entity: string; on: string; type?: string }[];
 }
 
@@ -45,7 +53,9 @@ export interface ParsedModel {
 type Path = (string | number)[];
 
 /** Parses and checks a model's YAML. Connection aliases are checked when given. */
-export function parseModel(yaml: string, aliases?: string[]): ParsedModel {
+export function parseModel(yaml: string, connections?: ModelConnection[]): ParsedModel {
+  const conns = connections?.map((c) => (typeof c === "string" ? { alias: c, kind: "mysql" as ConnectionKind } : c));
+  const aliases = conns?.map((c) => c.alias);
   const lineCounter = new LineCounter();
   const doc = parseDocument(yaml, { lineCounter, prettyErrors: false, uniqueKeys: true });
   const problems: ModelProblem[] = [];
@@ -104,9 +114,14 @@ export function parseModel(yaml: string, aliases?: string[]): ParsedModel {
         add("error", [...base, "connection"], `"${connection}" is not a connection of this project. Use one of: ${aliases.join(", ") || "(none added yet)"}.`);
       if (!table) add("error", [...base, "table"], `Entity "${name}" needs a table.`);
 
+      const kind = conns?.find((c) => c.alias === connection)?.kind;
+      // Without connection kinds (no project), an entity with agg measures or a filter reads as Azure.
+      const azure = kind ? kind === "azure-storage" : raw.filter != null || (Array.isArray(raw.measures) && raw.measures.some((m) => isObject(m) && m.agg != null));
       const entity: SemanticEntity = {
         connection: connection ?? "",
+        source: azure ? "azure" : "sql",
         table: table ?? "",
+        ...(optString(raw.filter) ? { filter: optString(raw.filter) } : {}),
         description: optString(raw.description),
         primary_key: optString(raw.primary_key),
         dimensions: [],
@@ -123,22 +138,41 @@ export function parseModel(yaml: string, aliases?: string[]): ParsedModel {
         const dn = optString(d.name);
         if (!dn) return add("error", path, "A dimension needs a name.");
         seen([...path, "name"], dn);
-        if (!d.column && !d.sql) add("warning", path, `Dimension "${dn}" has neither column nor sql; the column "${dn}" is assumed.`);
         const type = optString(d.type);
         if (type && !DIMENSION_TYPES.includes(type)) add("warning", [...path, "type"], `Type "${type}" is not one of ${DIMENSION_TYPES.join(", ")}.`);
+        if (azure) {
+          if (d.sql) add("error", [...path, "sql"], `Dimension "${dn}" is on an Azure table, which has no SQL. Use property: <name>.`);
+          const property = optString(d.property) ?? optString(d.column) ?? dn;
+          entity.dimensions.push({ name: dn, property, type, description: optString(d.description) });
+          return;
+        }
+        if (!d.column && !d.sql) add("warning", path, `Dimension "${dn}" has neither column nor sql; the column "${dn}" is assumed.`);
         entity.dimensions.push({ name: dn, column: optString(d.column) ?? (d.sql ? undefined : dn), sql: optString(d.sql), type, description: optString(d.description) });
       });
       list(raw.measures, [...base, "measures"], add, (m, path) => {
         const mn = optString(m.name);
         if (!mn) return add("error", path, "A measure needs a name.");
         seen([...path, "name"], mn);
-        const sql = optString(m.sql);
-        if (!sql) add("error", [...path, "sql"], `Measure "${mn}" needs sql, e.g. SUM(total).`);
         const format = optString(m.format);
         if (format && !FORMATS.includes(format)) add("warning", [...path, "format"], `Format "${format}" is not one of ${FORMATS.join(", ")}.`);
+        if (azure) {
+          const agg = optString(m.agg);
+          const property = optString(m.property);
+          if (m.sql) add("error", [...path, "sql"], `Measure "${mn}" is on an Azure table, which has no SQL. Use agg (${AZURE_AGGS.join(", ")}) and property.`);
+          else if (!agg || !(AZURE_AGGS as readonly string[]).includes(agg)) add("error", [...path, "agg"], `Measure "${mn}" needs agg: one of ${AZURE_AGGS.join(", ")}.`);
+          else if (agg !== "count" && !property) add("error", [...path, "property"], `Measure "${mn}" (${agg}) needs the property it aggregates.`);
+          entity.measures.push({ name: mn, agg: agg ?? "", ...(property ? { property } : {}), description: optString(m.description), format });
+          return;
+        }
+        if (m.agg) add("error", [...path, "agg"], `Measure "${mn}" is on a MySQL table: write it as sql, e.g. SUM(total).`);
+        const sql = optString(m.sql);
+        if (!sql) add("error", [...path, "sql"], `Measure "${mn}" needs sql, e.g. SUM(total).`);
         entity.measures.push({ name: mn, sql: sql ?? "", description: optString(m.description), format });
       });
-      list(raw.joins, [...base, "joins"], add, (j, path) => {
+      if (azure && raw.filter != null && !optString(raw.filter)) add("warning", [...base, "filter"], "The filter is empty.");
+      if (azure && Array.isArray(raw.joins) && raw.joins.length)
+        add("warning", [...base, "joins"], "Azure tables can't be joined in queries; describe the relation in the description instead. These joins are ignored.");
+      if (!azure) list(raw.joins, [...base, "joins"], add, (j, path) => {
         const target = optString(j.entity);
         const on = optString(j.on);
         if (!target) add("error", [...path, "entity"], "A join needs the entity it joins to.");
@@ -230,6 +264,8 @@ export async function checkAgainstSchema(
   model: SemanticModel,
   connections: ProjectConnection[],
   schema: (connectionId: string, database: string) => Promise<Relations>,
+  /** Azure: properties seen in a sample of the table, or null when the table does not exist. */
+  sampleAzure?: (connectionId: string, table: string, filter?: string) => Promise<{ properties: Set<string>; sampled: number } | null>,
 ): Promise<ModelProblem[]> {
   const lineCounter = new LineCounter();
   const doc = parseDocument(yaml, { lineCounter });
@@ -241,6 +277,32 @@ export async function checkAgainstSchema(
   for (const [name, entity] of Object.entries(model.entities)) {
     const conn = connections.find((c) => c.alias === entity.connection);
     if (!conn || !entity.table) continue;
+    if (entity.source === "azure") {
+      if (!sampleAzure) continue;
+      let sample: Awaited<ReturnType<typeof sampleAzure>>;
+      try {
+        sample = await sampleAzure(conn.connectionId, entity.table, entity.filter);
+      } catch (error) {
+        const message = (error as Error).message;
+        if (entity.filter && /filter|syntax|invalid/i.test(message)) add("error", ["entities", name, "filter"], `The service rejected the filter: ${message}`);
+        else add("warning", ["entities", name, "connection"], `Could not read "${entity.table}" on "${conn.alias}" to check this entity: ${message}`);
+        continue;
+      }
+      if (!sample) {
+        add("error", ["entities", name, "table"], `Table "${entity.table}" was not found in the storage account.`);
+        continue;
+      }
+      const known = new Set([...sample.properties, "PartitionKey", "RowKey", "Timestamp"]);
+      const where = `the first ${sample.sampled} entities of ${entity.table}`;
+      // Entities need not share properties, so a missing one is a warning, not an error.
+      entity.dimensions.forEach((d, i) => {
+        if (d.property && sample.sampled && !known.has(d.property)) add("warning", ["entities", name, "dimensions", i], `Property "${d.property}" was not seen in ${where}.`);
+      });
+      entity.measures.forEach((m, i) => {
+        if (m.property && sample.sampled && !known.has(m.property)) add("warning", ["entities", name, "measures", i], `Property "${m.property}" was not seen in ${where}.`);
+      });
+      continue;
+    }
     const { database, table } = splitTable(entity.table, conn.database);
     if (!database) {
       add("error", ["entities", name, "table"], `Write the table as database.table, or set a default database for "${conn.alias}" in the project.`);
@@ -272,7 +334,13 @@ export async function checkAgainstSchema(
 }
 
 /** A starting model from the project's tables, columns and foreign keys. */
-export function draftModel(projectName: string, sources: { connection: ProjectConnection; relations: Relations }[]): string {
+export interface AzureTableSample {
+  connection: ProjectConnection;
+  table: string;
+  properties: { name: string; type: string }[];
+}
+
+export function draftModel(projectName: string, sources: { connection: ProjectConnection; relations: Relations }[], azure: AzureTableSample[] = []): string {
   const entities: Record<string, unknown> = {};
   const used = new Set<string>();
   const entityOf = new Map<string, string>();
@@ -324,6 +392,28 @@ export function draftModel(projectName: string, sources: { connection: ProjectCo
     }
   }
 
+  for (const { connection, table, properties } of azure) {
+    let name = table.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9_]/g, "_").toLowerCase();
+    if (used.has(name)) name = `${connection.alias}_${name}`;
+    used.add(name);
+    const dimensions: Record<string, unknown>[] = [{ name: "partition", property: "PartitionKey", type: "string" }];
+    const measures: Record<string, unknown>[] = [{ name: `${singular(name)}_count`, agg: "count", description: `Number of ${table} entities` }];
+    for (const p of properties) {
+      const snake = p.name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+      if (p.type === "Double") measures.push({ name: `avg_${snake}`, agg: "avg", property: p.name });
+      else if (p.type === "Int32" || p.type === "Int64") measures.push({ name: `total_${snake}`, agg: "sum", property: p.name });
+      else if (p.type === "String" || p.type === "Boolean" || p.type === "DateTime")
+        dimensions.push({ name: snake, property: p.name, type: p.type === "DateTime" ? "time" : p.type === "Boolean" ? "boolean" : "string" });
+    }
+    entities[name] = {
+      connection: connection.alias,
+      table,
+      description: `TODO: what one ${table} entity means (Azure table; aggregated by DBober, so no joins)`,
+      dimensions,
+      measures,
+    };
+  }
+
   const doc = { version: 1, name: projectName, description: "TODO: what this data is about", entities, metrics: [], glossary: [] };
   const header = "# Generated from the live schema. Review descriptions, drop what is not useful and add metrics.\n";
   return header + stringify(doc, { lineWidth: 0, collectionStyle: "any", flowCollectionPadding: true });
@@ -350,7 +440,7 @@ function quote(name: string) {
 export function modelSummary(model: SemanticModel): string {
   const lines: string[] = [];
   for (const [name, e] of Object.entries(model.entities)) {
-    lines.push(`- ${name} (${e.connection}: ${e.table}): ${e.measures.length} measures, ${e.dimensions.length} dimensions`);
+    lines.push(`- ${name} (${e.connection}: ${e.source === "azure" ? "Azure table " : ""}${e.table}${e.filter ? ` where ${e.filter}` : ""}): ${e.measures.length} measures, ${e.dimensions.length} dimensions`);
   }
   if (model.metrics.length) lines.push(`- metrics: ${model.metrics.map((m) => m.name).join(", ")}`);
   return lines.join("\n");

@@ -1,22 +1,40 @@
+import { aggregate, describeAzureQuery, fillODataParams, neededProperties } from "./azure-aggregate.ts";
+import type { AzureStorageService } from "./azure.ts";
 import { DbError, type MySqlService } from "./mysql.ts";
-import { fillParams, normalizeSpec } from "./reports.ts";
-import { checkAgainstSchema, draftModel, parseModel, type SemanticModel } from "./semantic.ts";
+import { fillParams, normalizeSpec, type SpecConnection } from "./reports.ts";
+import { checkAgainstSchema, draftModel, parseModel, type AzureTableSample, type SemanticModel } from "./semantic.ts";
 import { isReadOnly, splitStatements } from "./sql.ts";
 import type { Store } from "./store.ts";
-import type { ModelProblem, ModelVersion, Project, ProjectConnection, ProjectInput, ReportQuery, ReportSpec, WidgetData } from "./types.ts";
+import type { ConnectionKind, ModelProblem, ModelVersion, Project, ProjectConnection, ProjectInput, ReportQuery, ReportSpec, WidgetData } from "./types.ts";
+
+/** Entities read at most for one Azure aggregation. */
+const DEFAULT_AZURE_SCAN_LIMIT = 50_000;
 
 /** Logic shared by the projects API and the insights assistant. */
 export class ProjectService {
   private readonly store: Store;
   private readonly db: MySqlService;
+  private readonly azure: AzureStorageService;
   private readonly maxRows: number;
   private readonly timeoutMs: number;
+  readonly azureScanLimit: number;
 
-  constructor(store: Store, db: MySqlService, options: { maxRows: number; queryTimeoutMs: number }) {
+  constructor(store: Store, db: MySqlService, azure: AzureStorageService, options: { maxRows: number; queryTimeoutMs: number; azureScanLimit?: number }) {
     this.store = store;
     this.db = db;
+    this.azure = azure;
     this.maxRows = options.maxRows;
     this.timeoutMs = options.queryTimeoutMs;
+    this.azureScanLimit = options.azureScanLimit ?? DEFAULT_AZURE_SCAN_LIMIT;
+  }
+
+  kindOf(pc: ProjectConnection): ConnectionKind {
+    return this.store.getConnection(pc.connectionId)?.kind ?? "mysql";
+  }
+
+  /** The project's connections with their kinds, for checking models and report specs. */
+  specConnections(project: Project): SpecConnection[] {
+    return project.connections.map((c) => ({ alias: c.alias, kind: this.kindOf(c) }));
   }
 
   project(id: string): Project {
@@ -65,14 +83,17 @@ export class ProjectService {
         code: "not_in_project",
       });
     }
-    const conn = this.store.getConnection(pc.connectionId);
-    if (conn?.kind === "azure-storage") throw new DbError(`"${pc.alias}" is an Azure Storage connection; only MySQL connections can be queried.`, { status: 400 });
     return pc;
   }
 
-  /** Runs one read-only statement on a project connection. */
+  /**
+   * Runs a query on a project connection: one read-only statement on MySQL, or a table query
+   * on Azure Storage (filtered by the service, then grouped and aggregated here).
+   */
   async query(project: Project, q: ReportQuery, options: { maxRows?: number } = {}): Promise<WidgetData> {
     const pc = this.resolve(project, q.connection);
+    if (this.kindOf(pc) === "azure-storage") return this.azureQuery(pc, q, options.maxRows ?? this.maxRows);
+    if (!q.sql) throw new DbError(`"${pc.alias}" is a MySQL connection: send sql.`, { status: 400 });
     if (splitStatements(q.sql).length !== 1) throw new DbError("Send exactly one statement.", { status: 400 });
     if (!isReadOnly(q.sql)) throw new DbError("Only read-only statements (SELECT, WITH, SHOW) can run here.", { status: 403, code: "read_only" });
     const result = await this.db.run(pc.connectionId, q.sql, {
@@ -93,25 +114,52 @@ export class ProjectService {
     return this.db.table(pc.connectionId, database, table);
   }
 
+  async azureTables(pc: ProjectConnection): Promise<string[]> {
+    return this.azure.listTables(pc.connectionId);
+  }
+
+  private async azureQuery(pc: ProjectConnection, q: ReportQuery, maxRows: number): Promise<WidgetData> {
+    if (!q.table) throw new DbError(`"${pc.alias}" is an Azure Storage connection: send table (and optionally filter, groupBy, measures), not sql.`, { status: 400 });
+    if (q.groupBy?.length && !q.measures?.length) throw new DbError("groupBy needs at least one measure.", { status: 400 });
+    const started = performance.now();
+    // Plain entity listings stop at the row limit; aggregations read up to the scan limit.
+    const limit = q.measures?.length ? this.azureScanLimit : Math.min(maxRows, q.limit ?? maxRows);
+    const { entities, truncated } = await this.azure.scanEntities(pc.connectionId, q.table, { filter: q.filter, select: neededProperties(q), limit });
+    let result;
+    try {
+      result = aggregate(entities, q);
+    } catch (error) {
+      throw new DbError((error as Error).message, { status: 400 });
+    }
+    const rows = result.rows.slice(0, maxRows);
+    return {
+      fields: result.fields,
+      rows,
+      truncated: rows.length < result.rows.length || (!q.measures?.length && truncated),
+      durationMs: Math.round(performance.now() - started),
+      sql: describeAzureQuery(q),
+      scanned: entities.length,
+      partial: Boolean(q.measures?.length) && truncated,
+    };
+  }
+
   /** Data for one widget of a saved report, with parameter values filled in. */
   async widgetData(spec: ReportSpec, project: Project, widgetId: string, values: Record<string, unknown>): Promise<WidgetData> {
     const widget = spec.widgets.find((w) => w.id === widgetId);
     if (!widget) throw new DbError("Widget not found", { status: 404 });
     if (!widget.query) return { fields: [], rows: [], truncated: false, durationMs: 0, sql: "" };
-    const sql = fillParams(widget.query.sql, spec.params ?? [], values);
-    return this.query(project, { ...widget.query, sql }, { maxRows: widget.type === "table" ? Math.min(this.maxRows, 5000) : 1000 });
+    return this.query(project, fillQueryParams(widget.query, spec, values), { maxRows: widget.type === "table" ? Math.min(this.maxRows, 5000) : 1000 });
   }
 
   spec(project: Project, input: unknown): ReportSpec {
-    return normalizeSpec(input, project.connections.map((c) => c.alias));
+    return normalizeSpec(input, this.specConnections(project));
   }
 
   /** Structural check plus, when asked, a check of tables and columns against the live schema. */
   async validate(project: Project, yaml: string, live = true): Promise<{ model: SemanticModel | null; problems: ModelProblem[] }> {
-    const { model, problems } = parseModel(yaml, project.connections.map((c) => c.alias));
+    const { model, problems } = parseModel(yaml, this.specConnections(project));
     if (model && live) {
-      const mysql = project.connections.filter((c) => this.store.getConnection(c.connectionId)?.kind !== "azure-storage");
-      problems.push(...(await checkAgainstSchema(yaml, model, mysql, (id, database) => this.db.relations(id, database))));
+      problems.push(...(await checkAgainstSchema(yaml, model, project.connections, (id, database) => this.db.relations(id, database), (id, table, filter) => this.sampleAzure(id, table, filter))));
     }
     problems.sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
     return { model, problems };
@@ -122,17 +170,37 @@ export class ProjectService {
     return this.store.addModelVersion(project.id, yaml, message.trim(), problems);
   }
 
-  /** A first model built from the tables of the project's MySQL connections. */
+  /** Properties seen in the first entities of an Azure table, or null when there is no such table. */
+  async sampleAzure(connectionId: string, table: string, filter?: string, top = 200): Promise<{ properties: Set<string>; sampled: number; types: Map<string, string> } | null> {
+    try {
+      const page = await this.azure.queryEntities(connectionId, table, { filter, top });
+      const types = new Map<string, string>();
+      for (const c of page.columns) types.set(c.name, c.type);
+      return { properties: new Set(types.keys()), sampled: page.entities.length, types };
+    } catch (error) {
+      if (error instanceof DbError && (error.status === 404 || error.code === "TableNotFound" || error.code === "ResourceNotFound")) return null;
+      throw error;
+    }
+  }
+
+  /** A first model built from the tables of the project's connections (Azure tables from a sample of entities). */
   async draft(project: Project): Promise<string> {
     const sources = [];
+    const azureTables: AzureTableSample[] = [];
     for (const pc of project.connections) {
-      if (this.store.getConnection(pc.connectionId)?.kind === "azure-storage") continue;
+      if (this.kindOf(pc) === "azure-storage") {
+        for (const table of await this.azure.listTables(pc.connectionId)) {
+          const sample = await this.sampleAzure(pc.connectionId, table);
+          if (sample) azureTables.push({ connection: pc, table, properties: [...sample.types].map(([name, type]) => ({ name, type })) });
+        }
+        continue;
+      }
       const databases = pc.database ? [pc.database] : [];
       if (!databases.length) throw new DbError(`Pick a default database for "${pc.alias}" first, so DBober knows which tables to describe.`, { status: 400 });
       for (const database of databases) sources.push({ connection: pc, relations: await this.db.relations(pc.connectionId, database) });
     }
-    if (!sources.length) throw new DbError("Add a MySQL connection to the project first.", { status: 400 });
-    return draftModel(project.name, sources);
+    if (!sources.length && !azureTables.length) throw new DbError("Add a connection with tables to the project first.", { status: 400 });
+    return draftModel(project.name, sources, azureTables);
   }
 }
 
@@ -143,4 +211,14 @@ export function slug(text: string): string {
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "")
     .slice(0, 40);
+}
+
+/** Fills report parameters into a widget query: escaped SQL literals, or OData literals for Azure filters. */
+export function fillQueryParams(q: ReportQuery, spec: ReportSpec, values: Record<string, unknown>): ReportQuery {
+  const params = spec.params ?? [];
+  return {
+    ...q,
+    ...(q.sql ? { sql: fillParams(q.sql, params, values) } : {}),
+    ...(q.filter ? { filter: fillODataParams(q.filter, params, values) } : {}),
+  };
 }
