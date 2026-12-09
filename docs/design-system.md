@@ -58,7 +58,8 @@ Shared classes live in [`base.css`](../apps/web/src/styles/base.css); larger pie
 | `ProjectList` | project, sections (model, conversations, reports), reports; empty state | `role="tree"`; menu button and right-click |
 | `ModelEditor` | editor; problems list; version side panel with Changes (line diff) or YAML | Problems are buttons that jump to their line; lint marks on lines |
 | `ReportView` | view, edit (dashed widgets, parameters editor), old version (warning notice); in a tab or standalone | Filters are labelled fields; print styles hide controls |
-| `ReportWidget` | KPI (delta in success/danger soft, arrow + percent), chart (with table toggle), table (paged), text; loading skeleton, error | `section` labelled by title; chart has `role="img"` and a data table view |
+| `ReportWidget` | KPI (delta in success/danger soft, arrow + percent), chart (with table toggle), table (paged), text; loading skeleton, error; a partial note in `--color-warning` with an alert icon when an Azure scan stopped at its limit | `section` labelled by title; chart has `role="img"` and a data table view |
+| `WidgetEditor` | SQL editor for MySQL connections; for Azure Storage, table (with the account's tables), OData filter, group by, measure rows (name, agg, property) and order by/limit; preview shows rows, entities read and a partial warning | Each measure field has an `aria-label`; time buckets are listed in the group-by field's title |
 | Queue view | peeked messages; base64 decoded or as stored; dequeue count ≥ 5 shown as a warning badge | Rows focusable, Enter opens |
 
 ## Charts

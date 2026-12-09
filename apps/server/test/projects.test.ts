@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { SecretBox } from "../src/crypto.ts";
+import { AzureStorageService } from "../src/azure.ts";
 import { MySqlService } from "../src/mysql.ts";
 import { ProjectService, slug } from "../src/projects.ts";
 import { fillParams, normalizeSpec, placeholders, ReportSpecError } from "../src/reports.ts";
@@ -137,7 +138,7 @@ test("report parameters are escaped", () => {
 
 test("projects, model versions, reports and conversations are stored", () => {
   const store = new Store(mkdtempSync(join(tmpdir(), "dbober-")), SecretBox.fromSecret("t"));
-  const projects = new ProjectService(store, new MySqlService(store), { maxRows: 100, queryTimeoutMs: 1000 });
+  const projects = new ProjectService(store, new MySqlService(store), new AzureStorageService(store), { maxRows: 100, queryTimeoutMs: 1000 });
   const conn = store.createConnection({ name: "Shop DB", host: "h", port: 3306, user: "u", color: "none", readOnly: false, ssl: { enabled: false } });
 
   const input = projects.cleanInput({ name: " Sales ", connections: [{ connectionId: conn.id, database: "shop" }] });

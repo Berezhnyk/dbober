@@ -1,0 +1,192 @@
+{
+  "title": "Fleet health",
+  "description": "Sensors per city, temperatures and batteries, read live from the Devices table.",
+  "params": [
+    {
+      "name": "battery",
+      "label": "Low battery below",
+      "type": "number",
+      "default": "20"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "sensors",
+      "type": "kpi",
+      "title": "Sensors",
+      "width": 3,
+      "format": "integer",
+      "value": "sensors",
+      "query": {
+        "connection": "iot",
+        "table": "Devices",
+        "measures": [
+          {
+            "name": "sensors",
+            "agg": "count"
+          }
+        ]
+      }
+    },
+    {
+      "id": "offline",
+      "type": "kpi",
+      "title": "Offline",
+      "width": 3,
+      "format": "integer",
+      "value": "offline",
+      "invert": true,
+      "query": {
+        "connection": "iot",
+        "table": "Devices",
+        "filter": "Online eq false",
+        "measures": [
+          {
+            "name": "offline",
+            "agg": "count"
+          }
+        ]
+      }
+    },
+    {
+      "id": "low_battery",
+      "type": "kpi",
+      "title": "Low battery",
+      "width": 3,
+      "format": "integer",
+      "value": "low",
+      "invert": true,
+      "query": {
+        "connection": "iot",
+        "table": "Devices",
+        "filter": "Battery lt {{battery}}",
+        "measures": [
+          {
+            "name": "low",
+            "agg": "count"
+          }
+        ]
+      }
+    },
+    {
+      "id": "avg_temp",
+      "type": "kpi",
+      "title": "Average temperature, °C",
+      "width": 3,
+      "format": "number",
+      "value": "avg_temperature",
+      "query": {
+        "connection": "iot",
+        "table": "Devices",
+        "measures": [
+          {
+            "name": "avg_temperature",
+            "agg": "avg",
+            "property": "Temperature"
+          }
+        ]
+      }
+    },
+    {
+      "id": "temp_by_city",
+      "type": "chart",
+      "kind": "bar",
+      "title": "Temperature by city, °C",
+      "width": 8,
+      "x": "PartitionKey",
+      "y": [
+        "avg_temperature",
+        "max_temperature"
+      ],
+      "query": {
+        "connection": "iot",
+        "table": "Devices",
+        "groupBy": [
+          "PartitionKey"
+        ],
+        "measures": [
+          {
+            "name": "avg_temperature",
+            "agg": "avg",
+            "property": "Temperature"
+          },
+          {
+            "name": "max_temperature",
+            "agg": "max",
+            "property": "Temperature"
+          }
+        ]
+      }
+    },
+    {
+      "id": "by_city",
+      "type": "chart",
+      "kind": "donut",
+      "title": "Sensors per city",
+      "width": 4,
+      "x": "PartitionKey",
+      "y": [
+        "sensors"
+      ],
+      "format": "integer",
+      "query": {
+        "connection": "iot",
+        "table": "Devices",
+        "groupBy": [
+          "PartitionKey"
+        ],
+        "measures": [
+          {
+            "name": "sensors",
+            "agg": "count"
+          }
+        ]
+      }
+    },
+    {
+      "id": "check_ins",
+      "type": "chart",
+      "kind": "line",
+      "title": "Last check-ins by hour",
+      "width": 12,
+      "x": "LastSeen_hour",
+      "y": [
+        "sensors"
+      ],
+      "format": "integer",
+      "query": {
+        "connection": "iot",
+        "table": "Devices",
+        "groupBy": [
+          "LastSeen:hour"
+        ],
+        "measures": [
+          {
+            "name": "sensors",
+            "agg": "count"
+          }
+        ]
+      }
+    },
+    {
+      "id": "low_list",
+      "type": "table",
+      "title": "Sensors with a low battery",
+      "pageSize": 10,
+      "query": {
+        "connection": "iot",
+        "table": "Devices",
+        "filter": "Battery lt {{battery}}",
+        "select": [
+          "PartitionKey",
+          "RowKey",
+          "Battery",
+          "Firmware",
+          "Online",
+          "LastSeen"
+        ],
+        "orderBy": "Battery"
+      }
+    }
+  ]
+}

@@ -133,7 +133,7 @@ async function save() {
             </span>
             <input v-model="r.alias" class="input input--sm mono" :aria-label="`Alias for ${nameOf(r.connectionId)?.name}`" spellcheck="false" :aria-invalid="duplicateAlias === r.alias" />
             <template v-if="nameOf(r.connectionId)?.kind === 'azure-storage'">
-              <span class="faint small">Not used by the semantic model</span>
+              <span class="faint small">Tables, no database</span>
             </template>
             <select v-else v-model="r.database" class="select select--sm" :aria-label="`Default database for ${nameOf(r.connectionId)?.name}`">
               <option value="">None</option>

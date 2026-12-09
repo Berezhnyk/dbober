@@ -1,0 +1,28 @@
+# Semantic model for the sample sensor fleet in Azurite (apps/server/scripts/seed-azurite.ts).
+# Azure tables have no SQL: dimensions name properties, measures use agg (count, count_distinct,
+# sum, avg, min, max). DBober reads the matching entities and aggregates them itself.
+version: 1
+name: Sensor fleet
+description: Temperature sensors in three cities, one entity per sensor with its latest reading.
+
+entities:
+  devices:
+    connection: iot
+    table: Devices
+    description: One entity per sensor. PartitionKey is the city, RowKey the sensor id.
+    dimensions:
+      - { name: city, property: PartitionKey, type: string, description: "kyiv, prague or warsaw" }
+      - { name: sensor, property: RowKey, type: string }
+      - { name: firmware, property: Firmware, type: string }
+      - { name: online, property: Online, type: boolean }
+      - { name: last_seen, property: LastSeen, type: time, description: When the sensor last reported }
+    measures:
+      - { name: sensors, agg: count, format: integer }
+      - { name: avg_temperature, agg: avg, property: Temperature, format: number, description: Average of the latest reading, in °C }
+      - { name: max_temperature, agg: max, property: Temperature, format: number }
+      - { name: avg_battery, agg: avg, property: Battery, format: number, description: Battery charge in percent (0-100) }
+      - { name: firmware_versions, agg: count_distinct, property: Firmware, format: integer }
+
+glossary:
+  - { term: low battery, definition: "Battery below 20 (percent)." }
+  - { term: offline, definition: "Online is false: the sensor missed its last check-in." }

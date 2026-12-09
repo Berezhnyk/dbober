@@ -1,13 +1,16 @@
 /**
- * Adds the "Shop analytics" sample project to a running DBober: a connection to the demo MySQL,
- * the semantic model in demo/projects/shop-model.yaml and the report in demo/projects/shop-report.json.
+ * Adds the sample projects to a running DBober:
+ * - "Shop analytics": a connection to the demo MySQL, demo/projects/shop-model.yaml and shop-report.json.
+ * - "Sensor fleet": a connection to Azurite, demo/projects/fleet-model.yaml and fleet-report.json
+ *   (skipped when DEMO_AZURITE_HOST is set to "none").
  * Run by the `demo-seed` service of the compose demo profile, or locally:
  *   node scripts/seed-demo-project.ts
- *   DBOBER_URL=http://localhost:8080 DEMO_MYSQL_HOST=127.0.0.1 DEMO_MYSQL_PORT=3307 node scripts/seed-demo-project.ts
- * It does nothing when a project with that name already exists.
+ *   DBOBER_URL=http://localhost:8080 DEMO_MYSQL_HOST=127.0.0.1 DEMO_MYSQL_PORT=3307 DEMO_AZURITE_HOST=127.0.0.1 node scripts/seed-demo-project.ts
+ * A project that already exists is left alone.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { azuriteConnectionString } from "../src/azure.ts";
 
 const base = (process.env.DBOBER_URL || "http://localhost:8080").replace(/\/$/, "");
 const env = process.env;
@@ -48,35 +51,63 @@ await waitForDbober();
 if (env.DBOBER_PASSWORD) await call("POST", "/auth/login", { password: env.DBOBER_PASSWORD });
 
 const projects = await call<{ name: string }[]>("GET", "/projects");
-if (projects.some((p) => p.name === NAME)) {
-  console.log(`"${NAME}" already exists; nothing to do.`);
-  process.exit(0);
+const connections = await call<{ id: string; name: string }[]>("GET", "/connections");
+
+/** Creates a project with its model and report from demo/projects, unless one with that name exists. */
+async function seedProject(name: string, project: Record<string, unknown>, files: { model: string; report: string }) {
+  if (projects.some((p) => p.name === name)) {
+    console.log(`"${name}" already exists; nothing to do.`);
+    return;
+  }
+  const created = await call<{ id: string }>("POST", "/projects", { name, ...project });
+  const model = await call<{ version: number; valid: boolean }>("POST", `/projects/${created.id}/model`, {
+    yaml: readFileSync(`${dir}${files.model}`, "utf8"),
+    message: "Sample model",
+  });
+  const report = await call<{ id: string }>("POST", `/projects/${created.id}/reports`, { spec: JSON.parse(readFileSync(`${dir}${files.report}`, "utf8")) });
+  console.log(`Created "${name}": semantic model v${model.version}${model.valid ? "" : " (with errors)"} and a report at ${base}/r/${report.id}`);
 }
 
-const connections = await call<{ id: string; name: string }[]>("GET", "/connections");
-const connection =
-  connections.find((c) => c.name === "Shop demo") ??
-  (await call<{ id: string }>("POST", "/connections", {
-    name: "Shop demo",
-    host: env.DEMO_MYSQL_HOST || "mysql-demo",
-    port: Number(env.DEMO_MYSQL_PORT || 3306),
-    user: "root",
-    password: env.DEMO_MYSQL_ROOT_PASSWORD || "dbober",
-    database: "shop",
-    color: "green",
-    readOnly: false,
-    ssl: { enabled: false, allowPublicKeyRetrieval: true },
-  }));
+if (!projects.some((p) => p.name === NAME)) {
+  const connection =
+    connections.find((c) => c.name === "Shop demo") ??
+    (await call<{ id: string }>("POST", "/connections", {
+      name: "Shop demo",
+      host: env.DEMO_MYSQL_HOST || "mysql-demo",
+      port: Number(env.DEMO_MYSQL_PORT || 3306),
+      user: "root",
+      password: env.DEMO_MYSQL_ROOT_PASSWORD || "dbober",
+      database: "shop",
+      color: "green",
+      readOnly: false,
+      ssl: { enabled: false, allowPublicKeyRetrieval: true },
+    }));
+  await seedProject(
+    NAME,
+    { description: "Orders, customers and products of the demo outdoor shop.", color: "blue", connections: [{ connectionId: connection.id, alias: "shop", database: "shop" }] },
+    { model: "shop-model.yaml", report: "shop-report.json" },
+  );
+} else console.log(`"${NAME}" already exists; nothing to do.`);
 
-const project = await call<{ id: string }>("POST", "/projects", {
-  name: NAME,
-  description: "Orders, customers and products of the demo outdoor shop.",
-  color: "blue",
-  connections: [{ connectionId: connection.id, alias: "shop", database: "shop" }],
-});
-const model = await call<{ version: number; valid: boolean }>("POST", `/projects/${project.id}/model`, {
-  yaml: readFileSync(`${dir}shop-model.yaml`, "utf8"),
-  message: "Sample model for the demo shop",
-});
-const report = await call<{ id: string }>("POST", `/projects/${project.id}/reports`, { spec: JSON.parse(readFileSync(`${dir}shop-report.json`, "utf8")) });
-console.log(`Created "${NAME}": semantic model v${model.version}${model.valid ? "" : " (with errors)"} and a report at ${base}/r/${report.id}`);
+const azuriteHost = env.DEMO_AZURITE_HOST || "azurite";
+if (azuriteHost !== "none") {
+  const connection =
+    connections.find((c) => c.name === "Azurite demo") ??
+    (await call<{ id: string }>("POST", "/connections", {
+      kind: "azure-storage",
+      name: "Azurite demo",
+      host: "",
+      port: 0,
+      user: "",
+      password: azuriteConnectionString(azuriteHost),
+      color: "violet",
+      readOnly: true,
+      ssl: { enabled: false },
+      azure: { auth: "connectionString" },
+    }));
+  await seedProject(
+    "Sensor fleet",
+    { description: "Sensors in three cities, read from Azure Table storage (Azurite).", color: "violet", connections: [{ connectionId: connection.id, alias: "iot", database: null }] },
+    { model: "fleet-model.yaml", report: "fleet-report.json" },
+  );
+}

@@ -24,7 +24,7 @@ const db = new MySqlService(store);
 const azure = new AzureStorageService(store);
 const auth = new PasswordAuth(config.password);
 const agent = createAgent({ store, db, azure, auth, ...config });
-const projects = new ProjectService(store, db, { maxRows: config.maxRows, queryTimeoutMs: config.queryTimeoutMs });
+const projects = new ProjectService(store, db, azure, { maxRows: config.maxRows, queryTimeoutMs: config.queryTimeoutMs, azureScanLimit: config.azureScanLimit });
 const insights = createInsightsAgent({ store, db, projects, auth, ...config });
 
 const app = new Hono();

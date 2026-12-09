@@ -29,7 +29,7 @@ To try it against sample data, start the demo MySQL too:
 docker compose --profile demo up -d --build
 ```
 
-This also adds a **Shop analytics** project with a semantic model and a sales report (see Projects in the sidebar). For your own connection, add one with host `mysql-demo`, port `3306`, user `root`, password `dbober` (or user `reader` / `reader` for a read-only one). The `shop` database has customers, products, orders, reviews and a view.
+This also adds two sample projects (see Projects in the sidebar): **Shop analytics**, with a semantic model and a sales report on the demo MySQL, and **Sensor fleet**, with a model and a fleet health report on the Azurite `Devices` table. For your own connection, add one with host `mysql-demo`, port `3306`, user `root`, password `dbober` (or user `reader` / `reader` for a read-only one). The `shop` database has customers, products, orders, reviews and a view.
 
 A MySQL on your own machine is reachable from the container as `host.docker.internal`.
 
@@ -68,17 +68,42 @@ glossary:
 
 The full sample is [demo/projects/shop-model.yaml](demo/projects/shop-model.yaml). **Draft from schema** writes a first version from the project's tables, columns and foreign keys.
 
-- The editor checks the YAML as you type (structure, unknown aliases, duplicate names, joins to missing entities) and **Check against database** also verifies tables and columns on the live schema. Problems are marked on their lines.
+- The editor checks the YAML as you type (structure, unknown aliases, duplicate names, joins to missing entities) and **Check against data** also verifies tables and columns on the live schema (for Azure tables, against a sample of entities). Problems are marked on their lines.
 - **Every save is a new version** with an optional note; nothing is overwritten. Open an older version to see its changes against the editor, or restore it (which saves it as a new version).
 - A version with errors can still be saved as a draft, but conversations keep using the **latest valid** version. Each conversation remembers the version it started with.
 
+#### Azure tables in the model
+
+Entities can also live on an **Azure Storage** connection of the project. Azure Table storage has no SQL (the service can only filter, with OData), so these entities name **properties** instead of columns and use **agg** instead of SQL, and DBober does the grouping and arithmetic itself:
+
+```yaml
+  devices:
+    connection: iot             # an Azure Storage alias
+    table: Devices
+    filter: PartitionKey ne 'test'   # optional OData filter applied to every query
+    dimensions:
+      - { name: city, property: PartitionKey, type: string }
+      - { name: last_seen, property: LastSeen, type: time }
+    measures:
+      - { name: sensors, agg: count }
+      - { name: avg_temperature, agg: avg, property: Temperature }
+```
+
+- `agg` is one of `count`, `count_distinct`, `sum`, `avg`, `min`, `max`; all but `count` need a `property`. `PartitionKey`, `RowKey` and `Timestamp` work as properties.
+- Azure entities can't be joined with other entities (joins are ignored with a warning), and the model's `metrics` stay SQL. Ask the assistant to combine numbers from two sources instead.
+- Azure tables have no fixed schema, so **Check against data** reads the first 200 entities: a missing table or a filter the service rejects is an error, a property it did not see is a warning.
+- **Draft from schema** adds an entity per Azure table from a sample of its entities.
+- Each query reads the matching entities, up to `DBOBER_AZURE_SCAN_LIMIT` (50,000 by default). A result that stopped at the limit is marked **partial**; narrow it with a filter on `PartitionKey` or `Timestamp`, which the service answers from its index.
+
+The full sample is [demo/projects/fleet-model.yaml](demo/projects/fleet-model.yaml).
+
 ### Conversations
 
-Each project has its own conversations with the insights assistant (klymbak). It gets the project's latest valid semantic model, uses its measures, metrics and glossary, and runs **read-only** SQL on the project's connections only. It can chart results inline, propose a new model version (you review and can edit the YAML before it is saved), and create or update reports. Conversations need a model key, as for the assistant.
+Each project has its own conversations with the insights assistant (klymbak). It gets the project's latest valid semantic model, uses its measures, metrics and glossary, and runs **read-only** SQL on the project's MySQL connections, or table queries (filter, group by, aggregates) on its Azure Storage connections. It can chart results inline, propose a new model version (you review and can edit the YAML before it is saved), and create or update reports. Conversations need a model key, as for the assistant.
 
 ### Reports
 
-A report is a page of widgets, each backed by one read-only query on a project connection:
+A report is a page of widgets, each backed by one read-only query on a project connection: SQL on MySQL, or on Azure Storage a table query with an optional OData filter, group by (with `:hour`, `:day`, `:week`, `:month` or `:year` buckets for time properties) and measures:
 
 | Widget | Shows |
 | --- | --- |
@@ -87,10 +112,12 @@ A report is a page of widgets, each backed by one read-only query on a project c
 | Table | The query's rows, paged |
 | Text | Markdown, with `{{column}}` values from its query |
 
-Reports can have **parameters** (dates, text, numbers or a list) used in queries as `{{name}}`; viewers change them in a filter bar and the values are escaped. Reports store queries, not data, so they are always current. Every edit, by hand or by the assistant, is a new **version** you can view and restore. Open a report in a tab, or on its own page at `/r/<id>` (behind the same password as the app; it prints cleanly to PDF). The sample report is [demo/projects/shop-report.json](demo/projects/shop-report.json).
+Reports can have **parameters** (dates, text, numbers or a list) used in queries as `{{name}}`; viewers change them in a filter bar and the values are escaped. Reports store queries, not data, so they are always current. Every edit, by hand or by the assistant, is a new **version** you can view and restore. Open a report in a tab, or on its own page at `/r/<id>` (behind the same password as the app; it prints cleanly to PDF). The sample reports are [demo/projects/shop-report.json](demo/projects/shop-report.json) and [demo/projects/fleet-report.json](demo/projects/fleet-report.json). In an Azure filter, `{{name}}` becomes an OData literal (`'text'`, a number, or `datetime'…'` for dates).
 
 ![The semantic model editor comparing two versions](docs/screenshots/project-model-diff.png)
 ![A report on its own page, dark theme](docs/screenshots/report-standalone-dark.png)
+![A report on the Azurite Devices table](docs/screenshots/azure-report.png)
+![Editing a widget backed by an Azure table query](docs/screenshots/azure-widget-editor.png)
 
 ## Azure Storage
 
@@ -127,6 +154,7 @@ All settings are environment variables; see [.env.example](.env.example).
 | `DBOBER_MAX_ROWS` | 5000 | Rows a query returns to the UI. |
 | `DBOBER_AGENT_MAX_ROWS` | 200 | Rows the assistant can fetch per query. |
 | `DBOBER_QUERY_TIMEOUT_MS` | 60000 | Query timeout. |
+| `DBOBER_AZURE_SCAN_LIMIT` | 50000 | Azure Table entities one report widget or insights query reads before it stops and marks the result partial. |
 
 ## The assistant
 

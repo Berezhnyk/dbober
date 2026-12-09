@@ -10,6 +10,7 @@ import { after, describe, test } from "node:test";
 import type { AgentUser, ToolContext, ToolDefinition } from "@klymbak/server";
 import { createInsightsTools, insightsPrompt } from "../src/agent-insights.ts";
 import { SecretBox } from "../src/crypto.ts";
+import { AzureStorageService } from "../src/azure.ts";
 import { MySqlService } from "../src/mysql.ts";
 import { ProjectService } from "../src/projects.ts";
 import { Store } from "../src/store.ts";
@@ -22,7 +23,7 @@ describe("insights tools", { skip: match ? false : "set DBOBER_TEST_MYSQL=user:p
   const [, user, password, host, port] = match ?? [];
   const store = new Store(mkdtempSync(join(tmpdir(), "dbober-")), SecretBox.fromSecret("test"));
   const db = new MySqlService(store);
-  const projects = new ProjectService(store, db, { maxRows: 1000, queryTimeoutMs: 10_000 });
+  const projects = new ProjectService(store, db, new AzureStorageService(store), { maxRows: 1000, queryTimeoutMs: 10_000 });
   const base = { host: host!, port: Number(port), user: user!, password: password!, color: "none" as const, readOnly: false, ssl: { enabled: false, allowPublicKeyRetrieval: true } };
   const shop = store.createConnection({ ...base, name: "shop", database: "shop" });
   const other = store.createConnection({ ...base, name: "other" });

@@ -406,12 +406,41 @@ export interface ModelVersion extends ModelVersionSummary {
 
 export type ValueFormatName = "number" | "integer" | "currency" | "percent" | "text" | "date";
 
+export type AzureAgg = "count" | "count_distinct" | "sum" | "avg" | "min" | "max";
+
+/** One aggregate over an Azure table: count needs no property. */
+export interface AzureMeasure {
+  /** Output column name. */
+  name: string;
+  agg: AzureAgg;
+  property?: string;
+}
+
+/**
+ * A query on a project connection. MySQL connections take `sql`; Azure Storage connections take
+ * `table` plus an optional OData `filter`, and either `groupBy`/`measures` (aggregated in DBober)
+ * or `select` (plain entities).
+ */
 export interface ReportQuery {
   /** Project connection alias (or connection id). */
   connection: string;
   database?: string;
   /** One read-only statement. {{param}} placeholders are filled from report parameters. */
-  sql: string;
+  sql?: string;
+  /** Azure: the table. */
+  table?: string;
+  /** Azure: an OData filter run by the service, e.g. PartitionKey eq 'eu'. {{param}} placeholders are filled as OData literals. */
+  filter?: string;
+  /** Azure: properties to group by. "LastSeen:day" buckets a DateTime by hour, day, week, month or year. */
+  groupBy?: string[];
+  /** Azure: aggregates per group (or over everything when groupBy is empty). */
+  measures?: AzureMeasure[];
+  /** Azure: properties to return when there are no measures (PartitionKey, RowKey and Timestamp work too). */
+  select?: string[];
+  /** Azure: "column" or "column desc". */
+  orderBy?: string;
+  /** Azure: rows to return after grouping and sorting. */
+  limit?: number;
 }
 
 export interface ReportParam {
@@ -503,7 +532,12 @@ export interface WidgetData {
   rows: unknown[][];
   truncated: boolean;
   durationMs: number;
+  /** What ran: the SQL, or a description of the Azure table query. */
   sql: string;
+  /** Azure: entities read to compute the result. */
+  scanned?: number;
+  /** Azure: true when the scan stopped at the entity limit, so aggregates cover only part of the table. */
+  partial?: boolean;
 }
 
 export interface ConversationMeta {
