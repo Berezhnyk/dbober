@@ -1,0 +1,208 @@
+/** Types shared by the API and the web UI (imported there with `import type`). */
+
+export type ConnectionColor = "none" | "green" | "blue" | "violet" | "amber" | "red";
+
+export interface SslOptions {
+  enabled: boolean;
+  /** Verify the server certificate. */
+  rejectUnauthorized?: boolean;
+  /** PEM text of a CA certificate. */
+  ca?: string;
+  /**
+   * Let the client fetch the server's RSA key for caching_sha2_password logins without TLS
+   * (MySQL 8's default). Convenient on a trusted network, unsafe on an untrusted one.
+   */
+  allowPublicKeyRetrieval?: boolean;
+}
+
+export interface ConnectionInput {
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  /** Omitted on update keeps the saved password; "" clears it. */
+  password?: string;
+  database?: string;
+  color: ConnectionColor;
+  readOnly: boolean;
+  ssl: SslOptions;
+}
+
+/** A saved connection as the API returns it: never with its password. */
+export interface Connection extends Omit<ConnectionInput, "password"> {
+  id: string;
+  hasPassword: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ColumnInfo {
+  name: string;
+  type: string;
+  nullable: boolean;
+  default: string | null;
+  key: "PRI" | "UNI" | "MUL" | "";
+  extra: string;
+  comment: string;
+  position: number;
+}
+
+export interface IndexInfo {
+  name: string;
+  unique: boolean;
+  columns: string[];
+  type: string;
+}
+
+export interface ForeignKey {
+  name: string;
+  table: string;
+  columns: string[];
+  refSchema: string;
+  refTable: string;
+  refColumns: string[];
+  onUpdate: string;
+  onDelete: string;
+}
+
+export interface TableSummary {
+  name: string;
+  type: "table" | "view";
+  engine: string | null;
+  rows: number | null;
+  dataBytes: number | null;
+  comment: string;
+}
+
+export interface TableDetails extends TableSummary {
+  schema: string;
+  columns: ColumnInfo[];
+  indexes: IndexInfo[];
+  foreignKeys: ForeignKey[];
+  /** Foreign keys in other tables that point at this one. */
+  referencedBy: ForeignKey[];
+  primaryKey: string[];
+  ddl: string;
+}
+
+export interface Relations {
+  schema: string;
+  tables: { name: string; type: "table" | "view"; columns: Pick<ColumnInfo, "name" | "type" | "key" | "nullable">[] }[];
+  foreignKeys: ForeignKey[];
+}
+
+export interface ResultField {
+  name: string;
+  type: string;
+  table?: string;
+  /** Set for table data: whether the column accepts NULL. */
+  nullable?: boolean;
+}
+
+export interface ResultSet {
+  /** A SELECT-like result. */
+  fields?: ResultField[];
+  rows?: unknown[][];
+  /** True when more rows existed than were returned. */
+  truncated?: boolean;
+  /** An INSERT/UPDATE/DDL result. */
+  affectedRows?: number;
+  insertId?: number;
+  info?: string;
+}
+
+export interface QueryResult {
+  results: ResultSet[];
+  durationMs: number;
+}
+
+export interface QueryError {
+  error: string;
+  code?: string;
+  sqlState?: string;
+  position?: number;
+}
+
+export interface RowsPage {
+  fields: ResultField[];
+  rows: unknown[][];
+  total: number | null;
+  primaryKey: string[];
+  sql: string;
+}
+
+export interface RowsQuery {
+  offset?: number;
+  limit?: number;
+  orderBy?: string;
+  orderDir?: "asc" | "desc";
+  /** Simple column filters, ANDed. */
+  filters?: { column: string; op: FilterOp; value?: string }[];
+}
+
+export type FilterOp = "=" | "!=" | "<" | ">" | "<=" | ">=" | "like" | "not like" | "is null" | "is not null";
+
+/** A change to one row, addressed by its primary key. */
+export type RowChange =
+  | { kind: "update"; key: Record<string, unknown>; values: Record<string, unknown> }
+  | { kind: "insert"; values: Record<string, unknown> }
+  | { kind: "delete"; key: Record<string, unknown> };
+
+export interface HistoryEntry {
+  id: number;
+  connectionId: string;
+  database: string | null;
+  sql: string;
+  durationMs: number | null;
+  rows: number | null;
+  error: string | null;
+  createdAt: string;
+}
+
+export interface SavedQuery {
+  id: string;
+  connectionId: string | null;
+  name: string;
+  sql: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AppInfo {
+  version: string;
+  authRequired: boolean;
+  authenticated: boolean;
+  aiConfigured: boolean;
+}
+
+export type ColumnDraft = {
+  name: string;
+  type: string;
+  nullable: boolean;
+  default?: string | null;
+  autoIncrement?: boolean;
+  comment?: string;
+};
+
+/** Structure edits are turned into DDL on the server and previewed before they run. */
+export type StructureChange =
+  | { kind: "createTable"; table: string; columns: ColumnDraft[]; primaryKey: string[]; engine?: string; comment?: string }
+  | { kind: "dropTable"; table: string }
+  | { kind: "truncateTable"; table: string }
+  | { kind: "renameTable"; table: string; to: string }
+  | { kind: "addColumn"; table: string; column: ColumnDraft; after?: string | null }
+  | { kind: "modifyColumn"; table: string; column: string; to: ColumnDraft }
+  | { kind: "dropColumn"; table: string; column: string }
+  | { kind: "addIndex"; table: string; name: string; columns: string[]; unique: boolean }
+  | { kind: "dropIndex"; table: string; name: string }
+  | {
+      kind: "addForeignKey";
+      table: string;
+      name: string;
+      columns: string[];
+      refTable: string;
+      refColumns: string[];
+      onDelete?: string;
+      onUpdate?: string;
+    }
+  | { kind: "dropForeignKey"; table: string; name: string };

@@ -1,0 +1,230 @@
+import { computed, reactive, watch } from "vue";
+import { api, type AppInfo, type Connection, type Relations, type TableSummary } from "./api.ts";
+
+export type TabKind = "query" | "table" | "relations";
+
+export interface Tab {
+  id: string;
+  kind: TabKind;
+  title: string;
+  connectionId: string;
+  database: string | null;
+  table?: string;
+  /** Query tabs: the editor text, kept across reloads. */
+  sql?: string;
+  /** Table tabs: which view is open. */
+  view?: "data" | "structure" | "ddl";
+  savedQueryId?: string;
+}
+
+export interface Toast {
+  id: number;
+  tone: "info" | "success" | "danger";
+  text: string;
+}
+
+type Theme = "system" | "light" | "dark";
+
+const STORAGE_KEY = "dbober.ui.v1";
+
+interface Persisted {
+  tabs: Tab[];
+  activeTabId: string | null;
+  theme: Theme;
+  aiOpen: boolean;
+  aiWidth: number;
+  sidebarWidth: number;
+  expanded: string[];
+}
+
+function load(): Partial<Persisted> {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") as Partial<Persisted>;
+  } catch {
+    return {};
+  }
+}
+
+const saved = load();
+
+export const state = reactive({
+  info: null as AppInfo | null,
+  connections: [] as Connection[],
+  connectionsLoaded: false,
+  tabs: (saved.tabs ?? []) as Tab[],
+  activeTabId: (saved.activeTabId ?? null) as string | null,
+  theme: (saved.theme ?? "system") as Theme,
+  aiOpen: saved.aiOpen ?? true,
+  aiWidth: saved.aiWidth ?? 400,
+  sidebarWidth: saved.sidebarWidth ?? 260,
+  /** Tree nodes that are open: "c:<id>" and "d:<id>:<db>". */
+  expanded: new Set(saved.expanded ?? []),
+  databases: {} as Record<string, string[] | { error: string }>,
+  tables: {} as Record<string, TableSummary[] | { error: string }>,
+  /** Columns per database for autocomplete, from the relations endpoint. */
+  schemas: {} as Record<string, Relations>,
+  toasts: [] as Toast[],
+  paletteOpen: false,
+  connectionDialog: null as null | { mode: "create" } | { mode: "edit"; connection: Connection },
+  createTableDialog: null as null | { connectionId: string; database: string },
+  /** A message for the assistant, sent by a button somewhere in the app ("Explain", "Fix with AI"). */
+  aiRequest: null as null | { prompt: string; id: number },
+});
+
+let aiRequestId = 0;
+/** Opens the assistant panel and sends it a message. */
+export function askAi(prompt: string) {
+  state.aiOpen = true;
+  state.aiRequest = { prompt, id: ++aiRequestId };
+}
+
+watch(
+  () => ({
+    tabs: state.tabs,
+    activeTabId: state.activeTabId,
+    theme: state.theme,
+    aiOpen: state.aiOpen,
+    aiWidth: state.aiWidth,
+    sidebarWidth: state.sidebarWidth,
+    expanded: [...state.expanded],
+  }),
+  (value) => localStorage.setItem(STORAGE_KEY, JSON.stringify(value)),
+  { deep: true },
+);
+
+export function applyTheme() {
+  const dark = state.theme === "dark" || (state.theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  return dark;
+}
+watch(() => state.theme, applyTheme);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
+
+export const isDark = computed(() => {
+  void state.theme;
+  return document.documentElement.dataset.theme === "dark";
+});
+
+export const activeTab = computed(() => state.tabs.find((t) => t.id === state.activeTabId) ?? null);
+
+export function connectionById(id: string | null | undefined) {
+  return state.connections.find((c) => c.id === id);
+}
+
+/** The connection the person is working in: the active tab's, or the only/first one. */
+export const currentConnection = computed(() => connectionById(activeTab.value?.connectionId) ?? null);
+
+let toastId = 0;
+export function toast(text: string, tone: Toast["tone"] = "info", ms = 4000) {
+  const id = ++toastId;
+  state.toasts.push({ id, tone, text });
+  setTimeout(() => dismissToast(id), tone === "danger" ? ms * 2 : ms);
+}
+export function dismissToast(id: number) {
+  const i = state.toasts.findIndex((t) => t.id === id);
+  if (i >= 0) state.toasts.splice(i, 1);
+}
+
+export function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// Data loading -------------------------------------------------------------------
+
+export async function loadConnections() {
+  state.connections = await api.connections();
+  state.connectionsLoaded = true;
+  // Tabs of connections that are gone are closed.
+  state.tabs = state.tabs.filter((t) => state.connections.some((c) => c.id === t.connectionId));
+  if (state.activeTabId && !state.tabs.some((t) => t.id === state.activeTabId)) state.activeTabId = state.tabs[0]?.id ?? null;
+}
+
+export async function loadDatabases(connectionId: string, force = false) {
+  if (!force && Array.isArray(state.databases[connectionId])) return;
+  try {
+    state.databases[connectionId] = await api.databases(connectionId);
+  } catch (error) {
+    state.databases[connectionId] = { error: errorText(error) };
+  }
+}
+
+export async function loadTables(connectionId: string, database: string, force = false) {
+  const key = `${connectionId}:${database}`;
+  if (!force && Array.isArray(state.tables[key])) return;
+  try {
+    state.tables[key] = await api.tables(connectionId, database);
+  } catch (error) {
+    state.tables[key] = { error: errorText(error) };
+  }
+}
+
+export async function loadSchema(connectionId: string, database: string, force = false) {
+  const key = `${connectionId}:${database}`;
+  if (!force && state.schemas[key]) return state.schemas[key];
+  const schema = await api.relations(connectionId, database);
+  state.schemas[key] = schema;
+  return schema;
+}
+
+/** Drops cached schema so the tree, autocomplete and open tabs reload it. */
+export async function refreshSchema(connectionId: string, database?: string | null) {
+  if (database) {
+    delete state.schemas[`${connectionId}:${database}`];
+    await loadTables(connectionId, database, true);
+  } else {
+    for (const key of Object.keys(state.tables)) if (key.startsWith(`${connectionId}:`)) delete state.tables[key];
+    for (const key of Object.keys(state.schemas)) if (key.startsWith(`${connectionId}:`)) delete state.schemas[key];
+    await loadDatabases(connectionId, true);
+    for (const node of state.expanded) {
+      const [kind, id, ...rest] = node.split(":");
+      if (kind === "d" && id === connectionId) await loadTables(connectionId, rest.join(":"), true);
+    }
+  }
+  schemaVersion.value++;
+}
+
+export const schemaVersion = reactive({ value: 0 });
+
+// Tabs -------------------------------------------------------------------------------
+
+function newId() {
+  return Math.random().toString(36).slice(2, 10);
+}
+
+export function openTab(tab: Omit<Tab, "id">, options: { reuse?: boolean } = {}) {
+  if (options.reuse !== false && tab.kind !== "query") {
+    const existing = state.tabs.find(
+      (t) => t.kind === tab.kind && t.connectionId === tab.connectionId && t.database === tab.database && t.table === tab.table,
+    );
+    if (existing) {
+      if (tab.view) existing.view = tab.view;
+      state.activeTabId = existing.id;
+      return existing;
+    }
+  }
+  const created = { ...tab, id: newId() };
+  const index = state.tabs.findIndex((t) => t.id === state.activeTabId);
+  state.tabs.splice(index + 1, 0, created);
+  state.activeTabId = created.id;
+  return created;
+}
+
+export function openQueryTab(connectionId: string, database: string | null, sql = "", title?: string) {
+  const n = state.tabs.filter((t) => t.kind === "query").length + 1;
+  return openTab({ kind: "query", title: title ?? `Query ${n}`, connectionId, database, sql });
+}
+
+export function openTableTab(connectionId: string, database: string, table: string, view: Tab["view"] = "data") {
+  return openTab({ kind: "table", title: table, connectionId, database, table, view });
+}
+
+export function openRelationsTab(connectionId: string, database: string) {
+  return openTab({ kind: "relations", title: `${database} relations`, connectionId, database });
+}
+
+export function closeTab(id: string) {
+  const index = state.tabs.findIndex((t) => t.id === id);
+  if (index < 0) return;
+  state.tabs.splice(index, 1);
+  if (state.activeTabId === id) state.activeTabId = (state.tabs[index] ?? state.tabs[index - 1])?.id ?? null;
+}
