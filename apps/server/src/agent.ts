@@ -13,6 +13,7 @@ import {
   type TableColumn,
 } from "@klymbak/server";
 import { createAzureTools } from "./agent-azure.ts";
+import { connectionAccessHook } from "./assistant-access.ts";
 import type { PasswordAuth } from "./auth.ts";
 import type { AzureStorageService } from "./azure.ts";
 import { DbError, toDbError, type MySqlService } from "./mysql.ts";
@@ -68,7 +69,9 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
     readOnly: true,
     parameters: Type.Object({}),
     execute: () => {
-      const rows = store.listConnections().map((c) => ({
+      const all = store.listConnections();
+      const hidden = all.filter((c) => !c.assistant).length;
+      const rows = all.filter((c) => c.assistant).map((c) => ({
         id: c.id,
         type: c.kind,
         name: c.name,
@@ -78,7 +81,9 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
         read_only: c.readOnly ? "yes" : "no",
       }));
       return {
-        text: rows.length ? JSON.stringify(rows) : "No saved connections yet. Ask the person to add one with the + button in the sidebar.",
+        text:
+          (rows.length ? JSON.stringify(rows) : hidden ? "No connections are shared with you." : "No saved connections yet. Ask the person to add one with the + button in the sidebar.") +
+          (hidden ? ` ${hidden} more connection${hidden === 1 ? " is" : "s are"} hidden from you: the person turned off assistant access for them.` : ""),
         ui: rows.length
           ? ui.table({
               title: "Connections",
@@ -303,7 +308,7 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
   const azureTools = createAzureTools({ azure, agentMaxRows });
   return {
     tools: [listConnections, listDatabases, listTables, describeTable, getRelations, runQuery, executeStatement, openInEditor, ...azureTools.tools],
-    hooks: [readOnlyGuard, ...azureTools.hooks],
+    hooks: [connectionAccessHook(store), readOnlyGuard, ...azureTools.hooks],
   };
 }
 

@@ -117,7 +117,7 @@ describe("MySQL", { skip: match ? false : "set DBOBER_TEST_MYSQL=user:pass@host:
     const exec = tool("execute_statement");
     const approval = typeof exec.approval === "function" ? await exec.approval({ connection_id: rw.id, sql: "DELETE FROM orders", summary: "x" }, ctx) : null;
     assert.ok(approval && typeof approval === "object" && approval.risk === "high" && approval.edit);
-    const guard = hooks[0]!.preToolUse!({ tool: exec, args: { connection_id: ro.id }, toolCallId: "1", ctx });
+    const guard = hooks.find((h) => h.name === "read-only-connections")!.preToolUse!({ tool: exec, args: { connection_id: ro.id }, toolCallId: "1", ctx });
     assert.equal((guard as { decision?: string })?.decision, "deny");
     const ok = await exec.execute({ connection_id: rw.id, database: "dbober_test", sql: `INSERT INTO \`${table}\` (label) VALUES ('from agent')`, summary: "add a row" }, ctx);
     assert.ok(typeof ok === "object" && /1 row\(s\) affected/.test(ok.text ?? ""));

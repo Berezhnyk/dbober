@@ -92,6 +92,10 @@ export const api = {
   login: (password: string) => request<{ ok: true }>("POST", "/auth/login", { password }),
   logout: () => request<{ ok: true }>("POST", "/auth/logout"),
 
+  exportBackup: (passphrase: string) => request<Record<string, unknown>>("POST", "/backup/export", { passphrase }),
+  importBackup: (backup: unknown, passphrase: string) =>
+    request<{ added: Record<string, number>; skipped: number; withoutSecrets: number }>("POST", "/backup/import", { backup, passphrase }),
+
   connections: () => request<Connection[]>("GET", "/connections"),
   createConnection: (input: ConnectionInput) => request<Connection>("POST", "/connections", input),
   updateConnection: (id: string, input: ConnectionInput) => request<Connection>("PUT", `/connections/${enc(id)}`, input),

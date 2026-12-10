@@ -310,6 +310,7 @@ export function parseConnection(value: unknown): ConnectionInput {
     database: v.database ? String(v.database).trim() : undefined,
     color,
     readOnly: Boolean(v.readOnly),
+    assistant: v.assistant === undefined ? true : Boolean(v.assistant),
     ssl: {
       enabled: Boolean(ssl.enabled),
       rejectUnauthorized: ssl.rejectUnauthorized === undefined ? true : Boolean(ssl.rejectUnauthorized),
@@ -341,6 +342,7 @@ function parseAzureConnection(v: Record<string, unknown>): ConnectionInput {
     password: v.password === undefined || v.password === null ? undefined : String(v.password),
     color: COLORS.includes(v.color as ConnectionColor) ? (v.color as ConnectionColor) : "none",
     readOnly: Boolean(v.readOnly),
+    assistant: v.assistant === undefined ? true : Boolean(v.assistant),
     ssl: { enabled: false },
     azure: {
       auth,

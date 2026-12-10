@@ -166,6 +166,7 @@ export class Store {
     const columns = new Set((this.db.prepare("PRAGMA table_info(connections)").all() as Row[]).map((r) => String(r.name)));
     if (!columns.has("kind")) this.db.exec("ALTER TABLE connections ADD COLUMN kind TEXT NOT NULL DEFAULT 'mysql'");
     if (!columns.has("azure")) this.db.exec("ALTER TABLE connections ADD COLUMN azure TEXT");
+    if (!columns.has("assistant")) this.db.exec("ALTER TABLE connections ADD COLUMN assistant INTEGER NOT NULL DEFAULT 1");
   }
 
   close() {
@@ -183,6 +184,15 @@ export class Store {
     return row ? toConnection(row) : undefined;
   }
 
+  /** For backups: a secret sealed with this instance's key, opened, and the reverse. */
+  openSecret(sealed: string): string {
+    return this.box.decrypt(sealed);
+  }
+
+  sealSecret(plain: string): string {
+    return this.box.encrypt(plain);
+  }
+
   /** The decrypted password, for opening a connection. Never sent to the browser or the agent. */
   getPassword(id: string): string | undefined {
     const row = this.db.prepare("SELECT password FROM connections WHERE id = ?").get(id) as Row | undefined;
@@ -195,8 +205,8 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, ssl, azure, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -209,6 +219,7 @@ export class Store {
         input.database || null,
         input.color,
         input.readOnly ? 1 : 0,
+        input.assistant === false ? 0 : 1,
         JSON.stringify(input.ssl ?? { enabled: false }),
         input.azure ? JSON.stringify(input.azure) : null,
         now,
@@ -222,7 +233,7 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `UPDATE connections SET name = ?, host = ?, port = ?, user = ?, database = ?, color = ?, read_only = ?, ssl = ?, azure = ?, updated_at = ?
+        `UPDATE connections SET name = ?, host = ?, port = ?, user = ?, database = ?, color = ?, read_only = ?, assistant = ?, ssl = ?, azure = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -233,6 +244,7 @@ export class Store {
         input.database || null,
         input.color,
         input.readOnly ? 1 : 0,
+        input.assistant === false ? 0 : 1,
         JSON.stringify(input.ssl ?? { enabled: false }),
         input.azure ? JSON.stringify(input.azure) : null,
         now,
@@ -252,8 +264,8 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, ssl, azure, created_at, updated_at)
-         SELECT ?, kind, ?, host, port, user, password, database, color, read_only, ssl, azure, ?, ? FROM connections WHERE id = ?`,
+        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, created_at, updated_at)
+         SELECT ?, kind, ?, host, port, user, password, database, color, read_only, assistant, ssl, azure, ?, ? FROM connections WHERE id = ?`,
       )
       .run(copyId, name?.trim() || this.copyName("connections", source.name), now, now, id);
     return this.getConnection(copyId);
@@ -695,6 +707,7 @@ function toConnection(r: Row): Connection {
     database: (r.database as string | null) ?? undefined,
     color: (r.color as Connection["color"]) ?? "none",
     readOnly: Number(r.read_only) === 1,
+    assistant: r.assistant === undefined || r.assistant === null || Number(r.assistant) === 1,
     ssl: JSON.parse(String(r.ssl ?? '{"enabled":false}')) as SslOptions,
     ...(r.azure ? { azure: JSON.parse(String(r.azure)) as AzureStorageOptions } : {}),
     createdAt: String(r.created_at),

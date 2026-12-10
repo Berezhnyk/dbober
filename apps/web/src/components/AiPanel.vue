@@ -4,6 +4,7 @@ import "@klymbak/vue/style.css";
 import { computed, watch } from "vue";
 import type { AzureKind } from "../lib/api.ts";
 import { activeTab, connectionById, isDark, openAzureTab, openQueryTab, openRelationsTab, refreshSchema, state } from "../lib/state.ts";
+import AiDataNotice from "./AiDataNotice.vue";
 import Icon from "./Icon.vue";
 
 /**
@@ -15,10 +16,12 @@ const store = createAgentStore({ client: createAgentClient({ baseUrl: "/api/agen
 const context = computed(() => {
   const tab = activeTab.value;
   if (!tab) {
-    const names = state.connections.map((c) => `${c.name} (${c.kind}, id ${c.id})`).join(", ");
-    return names ? `No tab is open. Saved connections: ${names}.` : "No connections are saved yet.";
+    const names = state.connections.filter((c) => c.assistant).map((c) => `${c.name} (${c.kind}, id ${c.id})`).join(", ");
+    return names ? `No tab is open. Saved connections: ${names}.` : "No connections are shared with the assistant.";
   }
   const conn = connectionById(tab.connectionId);
+  // Connections with assistant access off: say nothing about what is on screen.
+  if (conn && !conn.assistant) return `The open tab is on "${conn.name}", which the person keeps out of the assistant. You can't read or change it.`;
   if (conn?.kind === "azure-storage") {
     const lines = [
       `Azure Storage connection: ${conn.name} (connection_id ${tab.connectionId}, account ${conn.azure?.accountName ?? "from its connection string"}${conn.readOnly ? ", read-only" : ""})`,
@@ -79,7 +82,8 @@ const sessions = computed(() => store.state.sessions.slice(0, 20));
         </p>
       </div>
     </div>
-    <AgentChat v-else :store="store" :context="context" :theme="isDark ? 'dark' : 'light'" placeholder="Ask about your data, or ask for a change…" @action="onAction">
+    <AiDataNotice v-if="!state.info || state.info.aiConfigured" :model="store.currentModel.value" />
+    <AgentChat v-if="!state.info || state.info.aiConfigured" :store="store" :context="context" :theme="isDark ? 'dark' : 'light'" placeholder="Ask about your data, or ask for a change…" @action="onAction">
       <template #header-end>
         <label v-if="sessions.length" class="ai__sessions">
           <span class="sr-only">Earlier chats</span>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { AgentChat, type UiAction } from "@klymbak/vue";
+import AiDataNotice from "./AiDataNotice.vue";
 import "@klymbak/vue/style.css";
 import { computed, ref, watch } from "vue";
 import { api, type ConversationMeta, type Project, type ReportQuery } from "../lib/api.ts";
@@ -161,6 +162,7 @@ async function remove(id: string) {
           <Icon name="history" />
           <span>This conversation started with model v{{ openVersion }}; the current one is v{{ latestValid }}. Start a new conversation to use it.</span>
         </div>
+        <AiDataNotice :model="store.currentModel.value" />
         <AgentChat :store="store" :context="context" :theme="isDark ? 'dark' : 'light'" placeholder="Ask about your data, or ask for a report…" @action="onAction" />
       </template>
     </section>

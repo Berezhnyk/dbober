@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 
 const env = process.env;
@@ -12,6 +12,16 @@ export const config = {
   secret: env.DBOBER_SECRET || undefined,
   /** When set, the UI and API ask for this password. */
   password: env.DBOBER_PASSWORD || undefined,
+  /** "off" turns sign-in off. Otherwise DBober asks for DBOBER_PASSWORD, or for a generated access token. */
+  authSetting: env.DBOBER_AUTH || undefined,
+  /** Host names DBober answers to besides localhost, IP addresses and single-label names. */
+  allowedHosts: (env.DBOBER_ALLOWED_HOSTS ?? "").split(",").map((h) => h.trim()).filter(Boolean),
+  /** Behind a reverse proxy: trust X-Forwarded-For/-Proto/-Host. */
+  trustProxy: ["1", "true", "yes"].includes((env.DBOBER_TRUST_PROXY ?? "").toLowerCase()),
+  /** The address people open, for the sign-in link in the log. */
+  publicUrl: (env.DBOBER_PUBLIC_URL || "").replace(/\/+$/, "") || undefined,
+  /** Running in a container, where "localhost" is the container itself. */
+  inDocker: env.DBOBER_IN_DOCKER === "1" || existsSync("/.dockerenv"),
   /** Rows a query returns to the UI before it is cut off. */
   maxRows: Number(env.DBOBER_MAX_ROWS ?? 5000),
   /** Rows the agent may fetch in one query. */

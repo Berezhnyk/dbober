@@ -15,6 +15,7 @@ FROM node:22-slim
 ENV NODE_ENV=production \
     PORT=8080 \
     DBOBER_DATA_DIR=/data \
+    DBOBER_IN_DOCKER=1 \
     DBOBER_WEB_DIST=/app/web
 WORKDIR /app/server
 COPY --from=build /out/server /app/server

@@ -7,11 +7,15 @@ name: dbober
 services:
   dbober:
     build: .
+    # Or use the published image instead of building: ghcr.io/berezhnyk/dbober:latest
     image: dbober:latest
     restart: unless-stopped
     ports:
-      # Bound to this machine only. Set DBOBER_PASSWORD before exposing it further.
+      # Bound to this machine only. DBober asks for an access token (see `docker compose logs dbober`)
+      # or DBOBER_PASSWORD; put it behind HTTPS before exposing it further (see SECURITY.md).
       - "127.0.0.1:${DBOBER_PORT:-8080}:8080"
+    environment:
+      DBOBER_PUBLIC_URL: ${DBOBER_PUBLIC_URL:-http://localhost:${DBOBER_PORT:-8080}}
     env_file:
       - path: .env
         required: false
@@ -77,8 +81,12 @@ services:
     env_file:
       - path: .env
         required: false
+    volumes:
+      # Read-only, for the access token.
+      - dbober-data:/data:ro
     environment:
       DBOBER_URL: http://dbober:8080
+      DBOBER_TOKEN_FILE: /data/access-token
       DEMO_AZURITE_HOST: azurite
       DEMO_MYSQL_ROOT_PASSWORD: ${DEMO_MYSQL_ROOT_PASSWORD:-dbober}
     command: ["node", "--disable-warning=ExperimentalWarning", "scripts/seed-demo-project.ts"]

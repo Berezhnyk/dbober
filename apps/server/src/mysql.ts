@@ -52,6 +52,8 @@ const SYSTEM_SCHEMAS = new Set(["information_schema", "mysql", "performance_sche
 /** Opens and caches a pool per saved connection, and runs everything DBober does against MySQL. */
 export class MySqlService {
   private readonly pools = new Map<string, Pool>();
+  /** In a container, a refused "localhost" gets a hint about host.docker.internal. */
+  inDocker = false;
   private readonly running = new Map<string, { connectionId: string; threadId: number }>();
   private readonly store: Store;
 
@@ -82,6 +84,11 @@ export class MySqlService {
       enableKeepAlive: true,
       charset: "utf8mb4",
     };
+  }
+
+  private withHostHint(error: DbError, host: string | undefined): DbError {
+    const hint = dockerHostHint(error, host, this.inDocker);
+    return hint ? new DbError(`${error.message}. ${hint}`, { code: error.code, sqlState: error.sqlState, status: error.status }) : error;
   }
 
   connection(id: string): Connection {
@@ -126,7 +133,7 @@ export class MySqlService {
       const latencyMs = Math.round(performance.now() - started);
       return { version, latencyMs, summary: `Connected to MySQL ${version} in ${latencyMs} ms.` };
     } catch (error) {
-      throw toDbError(error);
+      throw this.withHostHint(toDbError(error), input.host);
     } finally {
       await conn?.end().catch(() => {});
     }
@@ -137,7 +144,7 @@ export class MySqlService {
     try {
       c = await this.pool(id).getConnection();
     } catch (error) {
-      throw toDbError(error);
+      throw this.withHostHint(toDbError(error), this.store.getConnection(id)?.host);
     }
     try {
       if (database) await c.query(`USE ${quoteId(database)}`);
@@ -625,6 +632,14 @@ function toResultSet(rows: unknown[][], fields: FieldPacket[], maxRows: number):
 function toWriteResult(header: unknown): ResultSet {
   const h = header as Partial<mysql.ResultSetHeader>;
   return { affectedRows: Number(h.affectedRows ?? 0), insertId: h.insertId ? Number(h.insertId) : undefined, info: h.info || undefined };
+}
+
+export const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "0.0.0.0"]);
+
+/** The hint for "connection refused" on localhost inside Docker, or undefined. */
+export function dockerHostHint(error: DbError, host: string | undefined, inDocker: boolean): string | undefined {
+  if (!inDocker || error.code !== "ECONNREFUSED" || !host || !LOCAL_HOSTS.has(host.trim().toLowerCase())) return undefined;
+  return "DBober runs in Docker, where localhost is DBober's own container. For a server on your machine use host.docker.internal; for another container, use its service name.";
 }
 
 export function toDbError(error: unknown): DbError {
