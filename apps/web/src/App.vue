@@ -4,6 +4,7 @@ import AiPanel from "./components/AiPanel.vue";
 import AzureContainerTab from "./components/AzureContainerTab.vue";
 import AzureQueueTab from "./components/AzureQueueTab.vue";
 import AzureTableTab from "./components/AzureTableTab.vue";
+import BackupDialog from "./components/BackupDialog.vue";
 import CreateAzureDialog from "./components/CreateAzureDialog.vue";
 import CommandPalette from "./components/CommandPalette.vue";
 import ConnectionDialog from "./components/ConnectionDialog.vue";
@@ -45,9 +46,19 @@ const bootError = ref<string | null>(null);
 
 setUnauthorizedHandler(() => (needsLogin.value = true));
 
+/** The sign-in link from the log: /#token=… signs in once, then the token leaves the address bar. */
+function takeLinkToken(): string | null {
+  const match = /^#token=([A-Za-z0-9_-]+)$/.exec(window.location.hash);
+  if (!match) return null;
+  history.replaceState(null, "", window.location.pathname + window.location.search);
+  return match[1]!;
+}
+
 async function boot() {
   bootError.value = null;
   try {
+    const linkToken = takeLinkToken();
+    if (linkToken) await api.login(linkToken).catch((e) => (loginError.value = errorText(e)));
     state.info = await api.info();
     needsLogin.value = state.info.authRequired && !state.info.authenticated;
     if (!needsLogin.value) await Promise.all([loadConnections(), loadProjects()]);
@@ -158,10 +169,21 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
     <form class="login__card" @submit.prevent="login">
       <img src="/favicon.svg" alt="" width="40" height="40" />
       <h1>DBober</h1>
-      <p class="muted">Enter the password set in DBOBER_PASSWORD.</p>
+      <p v-if="state.info?.authMode === 'token'" class="muted">
+        Open the sign-in link from DBober's log, or paste its access token. Run <code>docker compose logs dbober</code> to see it.
+      </p>
+      <p v-else class="muted">Enter the password set in DBOBER_PASSWORD.</p>
       <label class="field">
-        <span class="sr-only">Password</span>
-        <input v-model="password" class="input" type="password" autocomplete="current-password" placeholder="Password" autofocus :aria-invalid="Boolean(loginError)" />
+        <span class="sr-only">{{ state.info?.authMode === "token" ? "Access token" : "Password" }}</span>
+        <input
+          v-model="password"
+          class="input"
+          type="password"
+          :autocomplete="state.info?.authMode === 'token' ? 'off' : 'current-password'"
+          :placeholder="state.info?.authMode === 'token' ? 'Access token' : 'Password'"
+          autofocus
+          :aria-invalid="Boolean(loginError)"
+        />
       </label>
       <p v-if="loginError" class="login__error" role="alert">{{ loginError }}</p>
       <button class="btn btn--primary" type="submit">Sign in</button>
@@ -202,6 +224,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
       <button class="btn btn--ghost btn--icon btn--sm" type="button" :title="`Theme: ${state.theme}`" aria-label="Change theme" @click="cycleTheme"><Icon :name="themeIcon" /></button>
       <button class="btn btn--sm" :class="state.aiOpen ? 'btn--primary' : ''" type="button" :aria-pressed="state.aiOpen" title="Assistant (Cmd/Ctrl+I)" @click="state.aiOpen = !state.aiOpen">
         <Icon name="sparkles" :size="14" /> Assistant
+      </button>
+      <button class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="Back up and restore" title="Back up and restore" @click="state.backupDialog = 'export'">
+        <Icon name="save" />
       </button>
       <button v-if="state.info?.authRequired" class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="Sign out" title="Sign out" @click="logout"><Icon name="logout" /></button>
     </header>
@@ -276,7 +301,24 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
             <button class="btn" :class="{ 'btn--primary': !state.connections.length }" type="button" @click="state.connectionDialog = { mode: 'create' }">
               <Icon name="plus" :size="14" /> Add a connection
             </button>
+            <button v-if="!state.connections.length" class="btn" type="button" @click="state.backupDialog = 'import'">
+              <Icon name="upload" :size="14" /> Restore a backup
+            </button>
           </div>
+          <ul v-if="!state.connections.length" class="welcome__tips">
+            <li v-if="state.info?.inDocker">
+              <Icon name="server" :size="14" />
+              <span>A MySQL on this computer is <code>host.docker.internal</code> from DBober's container, not <code>localhost</code>.</span>
+            </li>
+            <li>
+              <Icon name="database" :size="14" />
+              <span>Want sample data first? Run <code>docker compose --profile demo up -d</code> for a demo MySQL, Azurite and two sample projects.</span>
+            </li>
+            <li v-if="state.info && !state.info.aiConfigured">
+              <Icon name="sparkles" :size="14" />
+              <span>For the assistant, add a model key such as <code>ANTHROPIC_API_KEY</code> to <code>.env</code> and restart DBober.</span>
+            </li>
+          </ul>
         </div>
       </div>
     </section>
@@ -286,6 +328,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
       <AiPanel class="assistant" />
     </template>
 
+    <BackupDialog v-if="state.backupDialog" :mode="state.backupDialog" @close="state.backupDialog = null" />
     <ConnectionDialog
       v-if="state.connectionDialog"
       :connection="state.connectionDialog.mode === 'edit' ? state.connectionDialog.connection : undefined"
@@ -498,8 +541,33 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 }
 .welcome__actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: var(--space-2);
   margin-top: var(--space-2);
+}
+.welcome__tips {
+  display: grid;
+  gap: var(--space-2);
+  max-width: 520px;
+  margin: var(--space-4) 0 0;
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  list-style: none;
+  text-align: left;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+.welcome__tips li {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+}
+.welcome__tips li :deep(svg) {
+  flex: none;
+  margin-top: 2px;
 }
 .assistant {
   min-width: 0;

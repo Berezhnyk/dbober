@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { api, type AzureAuth, type Connection, type ConnectionColor, type ConnectionInput, type ConnectionKind, type EntraMethod } from "../lib/api.ts";
 import { errorText, loadConnections, refreshSchema, state, toast } from "../lib/state.ts";
 import Icon from "./Icon.vue";
@@ -13,7 +13,8 @@ const c = props.connection;
 const form = reactive({
   kind: (c?.kind ?? "mysql") as ConnectionKind,
   name: c?.name ?? "",
-  host: c?.host ?? "localhost",
+  // In Docker, "localhost" is DBober's own container: a MySQL on this machine is host.docker.internal.
+  host: c?.host ?? (state.info?.inDocker ? "host.docker.internal" : "localhost"),
   port: c?.port ?? 3306,
   user: c?.user ?? "root",
   password: "",
@@ -21,6 +22,7 @@ const form = reactive({
   database: c?.database ?? "",
   color: (c?.color ?? "none") as ConnectionColor,
   readOnly: c?.readOnly ?? false,
+  assistant: c?.assistant ?? true,
   sslEnabled: c?.ssl.enabled ?? false,
   sslVerify: c?.ssl.rejectUnauthorized ?? true,
   sslCa: c?.ssl.ca ?? "",
@@ -33,6 +35,15 @@ const form = reactive({
   tenantId: c?.azure?.tenantId ?? "",
   clientId: c?.azure?.clientId ?? "",
 });
+
+// A new connection tagged as production starts with the assistant off, until the person chooses.
+const assistantTouched = ref(editing.value);
+watch(
+  () => form.color,
+  (color) => {
+    if (!assistantTouched.value) form.assistant = color !== "red";
+  },
+);
 
 const KINDS: { value: ConnectionKind; label: string; hint: string }[] = [
   { value: "mysql", label: "MySQL", hint: "MySQL or MariaDB server" },
@@ -113,6 +124,7 @@ function input(): ConnectionInput {
       password: secretLabel.value ? (keep ? undefined : form.password.trim()) : "",
       color: form.color,
       readOnly: form.readOnly,
+      assistant: form.assistant,
       ssl: { enabled: false },
       azure: {
         auth: form.auth,
@@ -135,6 +147,7 @@ function input(): ConnectionInput {
     database: form.database.trim() || undefined,
     color: form.color,
     readOnly: form.readOnly,
+    assistant: form.assistant,
     ssl: { enabled: form.sslEnabled, rejectUnauthorized: form.sslVerify, ca: form.sslCa || undefined, allowPublicKeyRetrieval: form.publicKey },
   };
 }
@@ -275,7 +288,8 @@ async function save() {
         <label class="field grow">
           <span>Host</span>
           <input v-model="form.host" class="input" required spellcheck="false" />
-          <small>From Docker, use host.docker.internal for a MySQL on your own machine.</small>
+          <small v-if="state.info?.inDocker">DBober runs in Docker: a MySQL on this machine is host.docker.internal, not localhost.</small>
+          <small v-else>For a MySQL on this machine, use localhost.</small>
         </label>
         <label class="field port">
           <span>Port</span>
@@ -323,6 +337,13 @@ async function save() {
           </span>
         </label>
       </div>
+      <label class="check ai-access">
+        <input v-model="form.assistant" type="checkbox" @change="assistantTouched = true" />
+        <span>
+          Let the assistant use this connection
+          <small class="faint">It sends the schemas and rows it reads to your AI model's provider. Off: it can't see or change anything here.</small>
+        </span>
+      </label>
 
       <button type="button" class="disclosure" :aria-expanded="showAdvanced" @click="showAdvanced = !showAdvanced">
         <Icon :name="showAdvanced ? 'chevronDown' : 'chevronRight'" :size="14" /> {{ isAzure ? "Advanced" : "Security and TLS" }}
@@ -405,7 +426,14 @@ async function save() {
   align-self: end;
   min-height: var(--control-height);
 }
+.ai-access {
+  align-items: flex-start;
+}
+.ai-access input {
+  margin-top: 2px;
+}
 .ro span,
+.ai-access span,
 .advanced span {
   display: grid;
 }

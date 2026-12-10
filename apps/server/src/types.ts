@@ -55,14 +55,17 @@ export interface ConnectionInput {
   database?: string;
   color: ConnectionColor;
   readOnly: boolean;
+  /** The assistants may read this connection (and so send what they read to the model provider). Default true. */
+  assistant?: boolean;
   ssl: SslOptions;
   /** Set for Azure Storage connections. host, port and user are unused for them. */
   azure?: AzureStorageOptions;
 }
 
 /** A saved connection as the API returns it: never with its password. */
-export interface Connection extends Omit<ConnectionInput, "password" | "kind"> {
+export interface Connection extends Omit<ConnectionInput, "password" | "kind" | "assistant"> {
   kind: ConnectionKind;
+  assistant: boolean;
   id: string;
   hasPassword: boolean;
   createdAt: string;
@@ -204,8 +207,12 @@ export interface SavedQuery {
 export interface AppInfo {
   version: string;
   authRequired: boolean;
+  /** "token": a generated access token from the log; "password": DBOBER_PASSWORD; "off": no sign-in. */
+  authMode: "password" | "token" | "off";
   authenticated: boolean;
   aiConfigured: boolean;
+  /** DBober runs in a container, so "localhost" means the container itself. */
+  inDocker: boolean;
 }
 
 export type ColumnDraft = {

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { relative } from "node:path";
 import { serve } from "@hono/node-server";
+import { getConnInfo } from "@hono/node-server/conninfo";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { secureHeaders } from "hono/secure-headers";
@@ -13,17 +14,20 @@ import { SecretBox } from "./crypto.ts";
 import { MySqlService } from "./mysql.ts";
 import { KnowledgeService } from "./knowledge.ts";
 import { ProjectService } from "./projects.ts";
+import { createBackupApi } from "./backup.ts";
 import { createApi } from "./routes.ts";
 import { createProjectsApi } from "./routes-projects.ts";
+import { CONTENT_SECURITY_POLICY, LoginLimiter, requestGuard } from "./security.ts";
 import { Store } from "./store.ts";
 import type { AppInfo } from "./types.ts";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 
 const store = new Store(config.dataDir, SecretBox.fromDataDir(config.dataDir, config.secret));
 const db = new MySqlService(store);
 const azure = new AzureStorageService(store);
-const auth = new PasswordAuth(config.password);
+db.inDocker = config.inDocker;
+const auth = new PasswordAuth({ password: config.password, setting: config.authSetting, dataDir: config.dataDir, trustProxy: config.trustProxy });
 const agent = createAgent({ store, db, azure, auth, ...config });
 const projects = new ProjectService(store, db, azure, { maxRows: config.maxRows, queryTimeoutMs: config.queryTimeoutMs, azureScanLimit: config.azureScanLimit });
 const knowledge = new KnowledgeService(store, projects);
@@ -31,7 +35,8 @@ projects.onModelSaved = (project) => knowledge.reindex(project);
 const insights = createInsightsAgent({ store, db, projects, knowledge, auth, ...config });
 
 const app = new Hono();
-app.use("*", secureHeaders({ crossOriginEmbedderPolicy: false, contentSecurityPolicy: undefined }));
+app.use("*", secureHeaders({ crossOriginEmbedderPolicy: false, contentSecurityPolicy: CONTENT_SECURITY_POLICY }));
+app.use("*", requestGuard({ allowedHosts: config.allowedHosts, checkHost: !auth.enabled || config.allowedHosts.length > 0, trustProxy: config.trustProxy }));
 
 app.get("/healthz", (c) => c.json({ ok: true }));
 
@@ -40,17 +45,31 @@ app.get("/api/info", async (c) => {
   const info: AppInfo = {
     version: VERSION,
     authRequired: auth.enabled,
+    authMode: auth.mode,
     authenticated: auth.isAuthenticated(c),
     aiConfigured: Boolean(agentConfig?.models.length),
+    inDocker: config.inDocker,
   };
   return c.json(info);
 });
 
+const limiter = new LoginLimiter();
 app.post("/api/auth/login", async (c) => {
+  const forwarded = config.trustProxy ? c.req.header("x-forwarded-for")?.split(",")[0]?.trim() : undefined;
+  const client = forwarded || getConnInfo(c).remote.address || "unknown";
+  const wait = limiter.retryAfter(client);
+  if (wait > 0) {
+    c.header("Retry-After", String(Math.ceil(wait / 1000)));
+    return c.json({ error: `Too many wrong attempts. Try again in ${Math.ceil(wait / 60_000)} min.`, code: "rate_limited" }, 429);
+  }
   const { password } = (await c.req.json().catch(() => ({}))) as { password?: string };
-  if (auth.login(c, String(password ?? ""))) return c.json({ ok: true });
+  if (auth.login(c, String(password ?? ""))) {
+    limiter.succeed(client);
+    return c.json({ ok: true });
+  }
+  limiter.fail(client);
   await new Promise((r) => setTimeout(r, 600));
-  return c.json({ error: "That password is not right." }, 401);
+  return c.json({ error: auth.mode === "token" ? "That access token is not right." : "That password is not right." }, 401);
 });
 
 app.post("/api/auth/logout", (c) => {
@@ -67,6 +86,7 @@ app.use("/api/*", async (c, next) => {
   await next();
 });
 app.route("/api", createProjectsApi({ store, projects, knowledge }));
+app.route("/api", createBackupApi({ store, knowledge, version: VERSION }));
 app.route("/api", createApi({ store, db, azure, maxRows: config.maxRows, queryTimeoutMs: config.queryTimeoutMs }));
 
 // The built web UI, served from the same origin.
@@ -82,7 +102,18 @@ if (existsSync(config.webDist)) {
 await agent.start();
 await insights.start();
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, () => {
-  console.log(`DBober ${VERSION} on http://localhost:${config.port}${auth.enabled ? " (password required)" : ""}`);
+  const url = config.publicUrl ?? `http://localhost:${config.port}`;
+  console.log(`DBober ${VERSION} on ${url}`);
+  if (auth.mode === "token") {
+    console.log(`Sign in with this link (the access token is also in ${auth.tokenFile}):`);
+    console.log(`  ${url}/#token=${auth.token}`);
+    if (!config.publicUrl && config.inDocker) console.log("  (Change the port if you mapped DBober to another one, or set DBOBER_PUBLIC_URL.)");
+  } else if (auth.mode === "password") {
+    console.log("Sign-in: the password in DBOBER_PASSWORD.");
+    if (config.password!.length < 12) console.warn("Warning: DBOBER_PASSWORD is shorter than 12 characters. Use a longer one before exposing DBober.");
+  } else {
+    console.warn("Warning: sign-in is off (DBOBER_AUTH=off). Anyone who can reach this port can use your saved connections.");
+  }
 });
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

@@ -18,10 +18,24 @@ A lightweight web client for MySQL and Azure Storage, with an AI assistant built
 
 ## Run it with Docker
 
+The quickest way is the published image:
+
+```bash
+docker run -d --name dbober -p 127.0.0.1:8080:8080 -v dbober-data:/data \
+  -e ANTHROPIC_API_KEY=sk-...   `# optional, for the assistant` \
+  ghcr.io/berezhnyk/dbober:latest
+docker logs dbober            # prints the sign-in link, http://localhost:8080/#token=...
+```
+
+Or build it from this repository with Compose:
+
 ```bash
 cp .env.example .env          # optional: add a model key for the assistant, a password, etc.
-docker compose up -d --build  # http://localhost:8080
+docker compose up -d --build
+docker compose logs dbober    # prints the sign-in link
 ```
+
+DBober always asks you to sign in. Without `DBOBER_PASSWORD` it creates a random access token in its data volume and prints a sign-in link in its log; opening it once keeps you signed in for 30 days, across restarts. See [Security](#security) before you make it reachable from other machines.
 
 To try it against sample data, start the demo MySQL too:
 
@@ -31,7 +45,9 @@ docker compose --profile demo up -d --build
 
 This also adds two sample projects (see Projects in the sidebar): **Shop analytics**, with a semantic model and a sales report on the demo MySQL, and **Sensor fleet**, with a model and a fleet health report on the Azurite `Devices` table. For your own connection, add one with host `mysql-demo`, port `3306`, user `root`, password `dbober` (or user `reader` / `reader` for a read-only one). The `shop` database has customers, products, orders, reviews and a view.
 
-A MySQL on your own machine is reachable from the container as `host.docker.internal`.
+A MySQL on your own machine is reachable from the container as `host.docker.internal` (not `localhost`, which is DBober's own container). The connection dialog suggests it, and a refused `localhost` says so.
+
+**Back up and restore** (the disk icon at the top right) saves connections, saved queries and projects, with their models, reports and knowledge, to a JSON file. Passwords and keys go in only if you choose a passphrase, which seals them, so the file can move to another DBober. Restoring adds what is missing and leaves the rest alone.
 
 The demo profile also starts [Azurite](https://github.com/Azure/Azurite), the Azure Storage emulator, and fills it with sample tables (`Customers`, `Devices`), blob containers (`invoices`, `assets`) and queues (`orders-to-ship`, `emails`). Add an **Azure Storage** connection, choose **Connection string** and press **Fill in Azurite** (host `azurite`).
 
@@ -189,7 +205,11 @@ All settings are environment variables; see [.env.example](.env.example).
 | Variable | Default | |
 | --- | --- | --- |
 | `DBOBER_SECRET` | generated | Key for encrypting saved passwords. Without it a random key is created once in the data volume. |
-| `DBOBER_PASSWORD` | none | Require a password to use DBober. Compose binds to 127.0.0.1; set this before exposing it further. |
+| `DBOBER_PASSWORD` | none | Sign in with this password (12+ characters) instead of the generated access token. |
+| `DBOBER_AUTH` | on | `off` turns sign-in off, for a machine nobody else can reach. Cross-site and DNS-rebinding checks stay on. |
+| `DBOBER_PUBLIC_URL` | `http://localhost:8080` | The address people open, for the sign-in link in the log. |
+| `DBOBER_TRUST_PROXY` | false | Behind a reverse proxy: trust `X-Forwarded-For`, `-Proto` and `-Host` (secure cookies, per-client sign-in limits). |
+| `DBOBER_ALLOWED_HOSTS` | none | Host names DBober answers to besides `localhost`, IP addresses and single-label names. Needed with `DBOBER_AUTH=off` when you use a domain; `.example.com` allows its subdomains. |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, … | none | Any provider klymbak supports. The assistant lists every model whose key is set. |
 | `LMSTUDIO_URL`, `OLLAMA_URL` | none | A local model server instead, e.g. `http://host.docker.internal:1234/v1`. |
 | `DBOBER_MODEL` | Claude Sonnet 5.5 if available | Preferred model, `provider/model-id`. |
@@ -197,6 +217,27 @@ All settings are environment variables; see [.env.example](.env.example).
 | `DBOBER_AGENT_MAX_ROWS` | 200 | Rows the assistant can fetch per query. |
 | `DBOBER_QUERY_TIMEOUT_MS` | 60000 | Query timeout. |
 | `DBOBER_AZURE_SCAN_LIMIT` | 50000 | Azure Table entities one report widget or insights query reads before it stops and marks the result partial. |
+
+## Security
+
+DBober holds credentials to your databases, so it is locked down by default:
+
+- **Sign-in is always on**: a generated access token (in the log and in `/data/access-token`), or `DBOBER_PASSWORD`. Wrong attempts are limited to 10 per 15 minutes per client. Delete `access-token` and restart to sign everyone out.
+- **Cross-site requests are refused.** A change must come from DBober's own pages (checked with `Sec-Fetch-Site` and `Origin`) and carry a JSON body, so another website you visit can't use your session. With sign-in off, requests for unknown host names are refused too, which blocks DNS rebinding.
+- **Saved passwords and keys** are encrypted with AES-256-GCM and never sent to the browser or the assistant.
+- **A strict Content-Security-Policy**: only DBober's own scripts run, and pages can't load images from or connect to other hosts, so text from a database or an AI answer can't carry data out.
+- **Read-only connections** refuse writes from you and the assistant, and run in a `READ ONLY` MySQL session. For real protection, also connect with a database user that only has `SELECT`.
+- **The assistant** sends your messages, and the schemas and rows it reads, to the model provider you configured (the chat says which). Turn off **Let the assistant use this connection** to keep a connection out of it entirely; new connections tagged red (production) start with it off. With `LMSTUDIO_URL` or `OLLAMA_URL`, nothing leaves your network.
+
+To reach DBober from other machines, put it behind a reverse proxy with HTTPS (Caddy, nginx, Traefik), set `DBOBER_TRUST_PROXY=true` and `DBOBER_PUBLIC_URL`, and keep the container port bound to `127.0.0.1`. A minimal Caddyfile:
+
+```
+dbober.example.com {
+  reverse_proxy 127.0.0.1:8080
+}
+```
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## The assistant
 
@@ -229,7 +270,8 @@ Requirements: Node 22.19+ and pnpm 10.
 
 ```bash
 pnpm install
-pnpm dev        # API on :8080 (node --watch), UI on :5173 with a proxy to the API
+pnpm dev        # API on :8080 (node --watch), UI on :5173 with a proxy to the API;
+                # sign in at http://localhost:5173/#token=<the token in apps/server/data/access-token>
 pnpm test       # unit tests; set DBOBER_TEST_MYSQL=root:dbober@127.0.0.1:3307 to also run the MySQL tests,
                 # and DBOBER_TEST_AZURITE=127.0.0.1 for the Azure Storage tests (start Azurite with
                 # `cd apps/server && npx azurite --inMemoryPersistence`, seed it with `node scripts/seed-azurite.ts`)

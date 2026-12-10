@@ -7,6 +7,7 @@
  * Run by the `demo-seed` service of the compose demo profile, or locally:
  *   node scripts/seed-demo-project.ts
  *   DBOBER_URL=http://localhost:8080 DEMO_MYSQL_HOST=127.0.0.1 DEMO_MYSQL_PORT=3307 DEMO_AZURITE_HOST=127.0.0.1 node scripts/seed-demo-project.ts
+ * It signs in with DBOBER_PASSWORD, or the access token in DBOBER_TOKEN_FILE (default ./data/access-token).
  * A project that already exists is left alone.
  */
 import { existsSync, readFileSync } from "node:fs";
@@ -49,7 +50,11 @@ async function waitForDbober() {
 }
 
 await waitForDbober();
-if (env.DBOBER_PASSWORD) await call("POST", "/auth/login", { password: env.DBOBER_PASSWORD });
+// Sign in with DBOBER_PASSWORD, or with the access token DBober wrote to its data directory
+// (the compose demo mounts DBober's volume read-only for this).
+const tokenFile = env.DBOBER_TOKEN_FILE || `${env.DBOBER_DATA_DIR || "./data"}/access-token`;
+const secret = env.DBOBER_PASSWORD || (existsSync(tokenFile) ? readFileSync(tokenFile, "utf8").trim() : "");
+if (secret) await call("POST", "/auth/login", { password: secret });
 
 const projects = await call<{ name: string }[]>("GET", "/projects");
 const connections = await call<{ id: string; name: string }[]>("GET", "/connections");

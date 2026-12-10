@@ -1,41 +1,86 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import type { Context } from "hono";
 
 const COOKIE = "dbober_session";
 
 /**
- * Optional single-password login (DBOBER_PASSWORD). The session cookie is an HMAC of the
- * password under a per-process key, so changing the password or restarting signs everyone out.
+ * - "password": DBOBER_PASSWORD is asked for.
+ * - "token": the default. A random access token is created once in the data directory and printed
+ *   in the log as a sign-in link, so DBober is never open by accident.
+ * - "off": DBOBER_AUTH=off, for a machine only you can reach.
+ */
+export type AuthMode = "password" | "token" | "off";
+
+export interface AuthOptions {
+  password?: string;
+  /** "off" turns sign-in off. Anything else (or unset) keeps it on. */
+  setting?: string;
+  dataDir?: string;
+  /** Secure cookies when a proxy says the request came over HTTPS. */
+  trustProxy?: boolean;
+}
+
+/**
+ * Single-secret sign-in. The session cookie is an HMAC of the secret under a key kept in the data
+ * directory, so sessions survive restarts, and changing the password or token signs everyone out.
  */
 export class PasswordAuth {
+  readonly mode: AuthMode;
   readonly enabled: boolean;
-  private readonly password?: string;
-  private readonly key = randomBytes(32);
+  /** Where the generated token lives, in token mode. */
+  readonly tokenFile?: string;
+  private readonly secret?: string;
+  private readonly key: Buffer;
+  private readonly trustProxy: boolean;
 
-  constructor(password?: string) {
-    this.password = password;
-    this.enabled = Boolean(password);
+  constructor(options: AuthOptions | string = {}) {
+    const o: AuthOptions = typeof options === "string" ? { password: options } : options;
+    this.trustProxy = Boolean(o.trustProxy);
+    if (o.password) {
+      this.mode = "password";
+      this.secret = o.password;
+    } else if (o.setting?.toLowerCase() === "off" || !o.dataDir) {
+      this.mode = "off";
+    } else {
+      this.mode = "token";
+      this.tokenFile = join(o.dataDir, "access-token");
+      this.secret = readOrCreate(this.tokenFile, () => randomBytes(24).toString("base64url"));
+    }
+    this.enabled = this.mode !== "off";
+    this.key = o.dataDir ? Buffer.from(readOrCreate(join(o.dataDir, "session.key"), () => randomBytes(32).toString("base64")), "base64") : randomBytes(32);
   }
 
-  private token(): string {
-    return createHmac("sha256", this.key).update(this.password ?? "").digest("base64url");
+  /** The access token, for the sign-in link in the log. */
+  get token(): string | undefined {
+    return this.mode === "token" ? this.secret : undefined;
+  }
+
+  private session(): string {
+    return createHmac("sha256", this.key).update(`${this.mode}:${this.secret ?? ""}`).digest("base64url");
   }
 
   isAuthenticated(request: Request | Context): boolean {
     if (!this.enabled) return true;
     const value = request instanceof Request ? readCookie(request.headers.get("cookie"), COOKIE) : getCookie(request, COOKIE);
-    return Boolean(value) && safeEqual(value!, this.token());
+    return Boolean(value) && safeEqual(value!, this.session());
   }
 
-  login(c: Context, password: string): boolean {
+  /** Checks the secret without signing in. */
+  verify(secret: string): boolean {
+    return !this.enabled || safeEqual(secret.trim(), this.secret!);
+  }
+
+  login(c: Context, secret: string): boolean {
     if (!this.enabled) return true;
-    if (!safeEqual(password, this.password!)) return false;
-    setCookie(c, COOKIE, this.token(), {
+    if (!this.verify(secret)) return false;
+    setCookie(c, COOKIE, this.session(), {
       httpOnly: true,
       sameSite: "Strict",
       path: "/",
-      secure: new URL(c.req.url).protocol === "https:",
+      secure: isHttps(c, this.trustProxy),
       maxAge: 60 * 60 * 24 * 30,
     });
     return true;
@@ -44,6 +89,16 @@ export class PasswordAuth {
   logout(c: Context) {
     deleteCookie(c, COOKIE, { path: "/" });
   }
+}
+
+export function isHttps(c: Context, trustProxy: boolean): boolean {
+  if (new URL(c.req.url).protocol === "https:") return true;
+  return trustProxy && c.req.header("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase() === "https";
+}
+
+function readOrCreate(file: string, make: () => string): string {
+  if (!existsSync(file)) writeFileSync(file, make(), { mode: 0o600 });
+  return readFileSync(file, "utf8").trim();
 }
 
 function safeEqual(a: string, b: string): boolean {

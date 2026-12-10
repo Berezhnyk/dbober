@@ -1,0 +1,33 @@
+# Changelog
+
+## 0.2.0 (unreleased)
+
+Ready for a public release: safer by default and easier to start with.
+
+### Security
+
+- Sign-in is on by default. Without `DBOBER_PASSWORD`, DBober creates an access token and prints a sign-in link in its log. `DBOBER_AUTH=off` turns it off.
+- Cross-site requests are refused: changes must come from DBober's own pages with a JSON body. With sign-in off, unknown host names are refused (DNS rebinding); `DBOBER_ALLOWED_HOSTS` adds yours.
+- Wrong sign-ins are limited to 10 per 15 minutes per client. Sessions survive restarts.
+- `DBOBER_TRUST_PROXY` for a reverse proxy with HTTPS (secure cookies, real client addresses).
+- A strict Content-Security-Policy.
+- Per-connection **assistant access**: off keeps a connection out of both assistants. New connections tagged red (production) start with it off.
+- The assistant shows which provider receives your messages and data.
+- [SECURITY.md](SECURITY.md) with how to report a vulnerability.
+
+### Usability
+
+- A published image: `ghcr.io/berezhnyk/dbober` for amd64 and arm64.
+- **Back up and restore** connections, saved queries and projects, with passwords sealed by a passphrase.
+- In Docker, new connections suggest `host.docker.internal`, and a refused `localhost` explains why.
+- A first-run screen with tips for Docker, sample data and the assistant, and a way to restore a backup.
+
+## 0.1.0
+
+The first version, built in seven pull requests:
+
+- MySQL client: connections (encrypted passwords, colour tags, read-only), a schema tree, a data grid with inline editing and NULLs, structure editing, a query editor with autocomplete, history and export, and an ER diagram.
+- Azure Storage: Tables, Blobs and Queues, with connection strings, account keys, SAS tokens or Microsoft Entra ID, and Azurite in the demo.
+- An AI assistant (klymbak) that reads schemas, writes and explains queries, and changes data only after approval.
+- Projects with versioned YAML semantic models (MySQL and Azure Tables), concepts and a knowledge library, insight conversations and reports with charts, parameters and PDF export.
+- Duplicate connections and projects.

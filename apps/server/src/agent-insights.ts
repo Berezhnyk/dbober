@@ -13,6 +13,7 @@ import {
   type TableColumn,
   type UiBlock,
 } from "@klymbak/server";
+import { projectAccessHook } from "./assistant-access.ts";
 import type { PasswordAuth } from "./auth.ts";
 import { DbError, toDbError, type MySqlService } from "./mysql.ts";
 import { formatItem, KNOWLEDGE_KINDS, type KnowledgeService } from "./knowledge.ts";
@@ -117,7 +118,14 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
       const p = project(ctx.user);
       const rows = p.connections.map((pc) => {
         const c = store.getConnection(pc.connectionId);
-        return { alias: pc.alias, name: c?.name ?? "?", type: c?.kind ?? "?", database: pc.database ?? "", read_only: c?.readOnly ? "yes" : "no" };
+        return {
+          alias: pc.alias,
+          name: c?.name ?? "?",
+          type: c?.kind ?? "?",
+          database: pc.database ?? "",
+          read_only: c?.readOnly ? "yes" : "no",
+          assistant_access: c?.assistant === false ? "off (you can't query it)" : "on",
+        };
       });
       return { text: JSON.stringify(rows), ui: ui.table({ title: `Connections in ${p.name}`, columns: Object.keys(rows[0] ?? { alias: 1 }).map((k) => ({ key: k, label: k })), rows }) };
     },
@@ -535,7 +543,7 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
       listReports,
       getReport,
     ],
-    hooks: [modelGuard],
+    hooks: [projectAccessHook(store, (user) => (typeof user.projectId === "string" ? store.getProject(user.projectId) : undefined)), modelGuard],
   };
 }
 
@@ -546,7 +554,7 @@ export function insightsPrompt(store: Store, projectId: string, projects?: Proje
   const model = store.getModelVersion(p.id, undefined, true);
   const connections = p.connections.map((pc) => {
     const c = store.getConnection(pc.connectionId);
-    return `- ${pc.alias}: ${c?.name ?? "?"} (${c?.kind ?? "?"}${pc.database ? `, default database ${pc.database}` : ""}${c?.readOnly ? ", read-only" : ""})`;
+    return `- ${pc.alias}: ${c?.name ?? "?"} (${c?.kind ?? "?"}${pc.database ? `, default database ${pc.database}` : ""}${c?.readOnly ? ", read-only" : ""}${c?.assistant === false ? ", assistant access off: do not query it" : ""})`;
   });
   let modelText = "This project has no valid semantic model yet. Work from the schema and suggest a model with propose_model_change.";
   if (model) {
