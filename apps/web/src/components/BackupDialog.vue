@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
-import { api } from "../lib/api.ts";
+import { api, ApiError } from "../lib/api.ts";
 import { errorText, loadConnections, loadProjects, toast } from "../lib/state.ts";
 import Icon from "./Icon.vue";
 import Modal from "./Modal.vue";
@@ -17,6 +17,10 @@ const includeSecrets = ref(true);
 const passphrase = ref("");
 const passphrase2 = ref("");
 const file = ref<File | null>(null);
+/** Read from the chosen file: whether it holds sealed passwords. Null until a file is read. */
+const fileHasSecrets = ref<boolean | null>(null);
+/** The server asked for the passphrase; offer to restore without the passwords instead. */
+const offerWithoutSecrets = ref(false);
 const busy = ref(false);
 const error = ref<string | null>(null);
 const result = ref<string | null>(null);
@@ -45,10 +49,14 @@ async function exportBackup() {
   }
 }
 
-async function importBackup() {
+async function importBackup(withoutSecrets = false) {
   error.value = null;
   result.value = null;
   if (!file.value) return (error.value = "Choose a backup file.");
+  if (fileHasSecrets.value && !passphrase.value && !withoutSecrets) {
+    offerWithoutSecrets.value = true;
+    return (error.value = "This backup includes passwords. Enter its passphrase to restore them.");
+  }
   busy.value = true;
   try {
     let backup: unknown;
@@ -57,7 +65,8 @@ async function importBackup() {
     } catch {
       throw new Error("That file is not a DBober backup (it is not JSON).");
     }
-    const r = await api.importBackup(backup, passphrase.value);
+    const r = await api.importBackup(backup, withoutSecrets ? "" : passphrase.value, withoutSecrets);
+    offerWithoutSecrets.value = false;
     const added = (k: string) => r.added[k] ?? 0;
     const parts = [
       `${added("connections")} connection${added("connections") === 1 ? "" : "s"}`,
@@ -67,18 +76,32 @@ async function importBackup() {
     result.value =
       `Restored ${parts.join(", ")}.` +
       (r.skipped ? ` ${r.skipped} item${r.skipped === 1 ? " was" : "s were"} already here and kept as they are.` : "") +
-      (r.withoutSecrets ? ` ${r.withoutSecrets} connection${r.withoutSecrets === 1 ? " needs its" : "s need their"} password or key entered again.` : "");
+      (r.secretsFilled ? ` Added the missing password or key to ${r.secretsFilled} connection${r.secretsFilled === 1 ? "" : "s"}.` : "") +
+      (r.withoutSecrets
+        ? ` ${r.withoutSecrets} connection${r.withoutSecrets === 1 ? " needs its" : "s need their"} password or key entered again: edit ${r.withoutSecrets === 1 ? "it" : "them"} to add ${r.withoutSecrets === 1 ? "it" : "them"}.`
+        : "");
     await Promise.all([loadConnections(), loadProjects()]);
   } catch (e) {
+    if (e instanceof ApiError && e.code === "passphrase_required") offerWithoutSecrets.value = true;
     error.value = errorText(e);
   } finally {
     busy.value = false;
   }
 }
 
-function onFile(event: Event) {
+async function onFile(event: Event) {
   file.value = (event.target as HTMLInputElement).files?.[0] ?? null;
   result.value = null;
+  error.value = null;
+  offerWithoutSecrets.value = false;
+  fileHasSecrets.value = null;
+  if (!file.value) return;
+  try {
+    const parsed = JSON.parse(await file.value.text()) as { secrets?: unknown } | null;
+    fileHasSecrets.value = Boolean(parsed && typeof parsed === "object" && parsed.secrets);
+  } catch {
+    fileHasSecrets.value = null;
+  }
 }
 </script>
 
@@ -114,15 +137,19 @@ function onFile(event: Event) {
       <p class="small muted">Query history and assistant chats are not included. Keep the file private: it names your servers and holds your queries.</p>
     </form>
 
-    <form v-else id="backup-form" class="stack" @submit.prevent="importBackup">
+    <form v-else id="backup-form" class="stack" @submit.prevent="importBackup()">
       <label class="field">
         <span>Backup file</span>
         <input class="input" type="file" accept="application/json,.json" @change="onFile" />
       </label>
-      <label class="field">
-        <span>Passphrase <span class="faint">(if the backup has passwords)</span></span>
-        <input v-model="passphrase" class="input" type="password" autocomplete="off" />
+      <label v-if="fileHasSecrets !== false" class="field">
+        <span>
+          Passphrase
+          <span class="faint">{{ fileHasSecrets ? "(this backup includes passwords and keys)" : "(if the backup has passwords)" }}</span>
+        </span>
+        <input v-model="passphrase" class="input" type="password" autocomplete="off" @input="offerWithoutSecrets = false" />
       </label>
+      <p v-else class="small muted">This backup has no passwords or keys. After restoring, edit each connection that needs one to add it.</p>
       <p class="small muted">Restoring adds what is missing. Connections and projects that are already here stay as they are.</p>
       <p v-if="result" class="backup__result" role="status"><Icon name="check" :size="14" /> {{ result }}</p>
     </form>
@@ -131,6 +158,9 @@ function onFile(event: Event) {
 
     <template #footer>
       <button class="btn" type="button" @click="emit('close')">{{ result ? "Done" : "Cancel" }}</button>
+      <button v-if="!result && mode === 'import' && offerWithoutSecrets" class="btn" type="button" :disabled="busy" @click="importBackup(true)">
+        Restore without passwords
+      </button>
       <button v-if="!result" class="btn btn--primary" type="submit" form="backup-form" :disabled="busy">
         <span v-if="busy" class="spinner" />
         {{ mode === "export" ? "Download backup" : "Restore" }}

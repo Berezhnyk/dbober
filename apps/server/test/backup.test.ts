@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createBackup, restoreBackup } from "../src/backup.ts";
+import { BackupError, createBackup, restoreBackup } from "../src/backup.ts";
 import { SecretBox } from "../src/crypto.ts";
 import { Store } from "../src/store.ts";
 
@@ -75,4 +75,43 @@ test("short passphrases and foreign files are refused", () => {
   assert.throws(() => createBackup(s, { passphrase: "short", app: "test" }), /at least 8/);
   assert.throws(() => restoreBackup(store("k"), { hello: 1 }), /not a DBober backup/);
   assert.throws(() => restoreBackup(store("k"), { format: "dbober-backup", version: 99, tables: {} }), /newer DBober/);
+});
+
+test("a backup with passwords asks for its passphrase instead of quietly dropping them", () => {
+  const { s, c } = filled();
+  const backup = createBackup(s, { passphrase: "long passphrase", app: "test" });
+  const t = store("k");
+  assert.throws(
+    () => restoreBackup(t, backup),
+    (e: unknown) => e instanceof BackupError && e.code === "passphrase_required",
+  );
+  assert.equal(t.listConnections().length, 0, "nothing is written");
+
+  const r = restoreBackup(t, backup, "", { withoutSecrets: true });
+  assert.equal(r.added.connections, 2);
+  assert.equal(r.withoutSecrets, 1);
+  assert.equal(t.getPassword(c.id), undefined);
+});
+
+test("restoring again with the passphrase fills in passwords a first restore left out, and nothing else", () => {
+  const { s, c, none } = filled();
+  const backup = createBackup(s, { passphrase: "long passphrase", app: "test" });
+  const t = store("k");
+  restoreBackup(t, backup, "", { withoutSecrets: true });
+  const base = { host: "db", port: 3306, user: "app", color: "red" as const, readOnly: true, assistant: false, ssl: { enabled: false } };
+  t.updateConnection(c.id, { ...base, name: "Renamed here" });
+
+  const filledIds: string[] = [];
+  const r = restoreBackup(t, backup, "long passphrase", { filled: filledIds });
+  assert.equal(r.added.connections, 0);
+  assert.equal(r.secretsFilled, 1);
+  assert.deepEqual(filledIds, [c.id]);
+  assert.equal(t.getPassword(c.id), "s3cret");
+  assert.equal(t.getConnection(c.id)!.name, "Renamed here", "other settings stay as they are");
+  assert.equal(t.getPassword(none.id), undefined);
+
+  // A password set here is never replaced by the backup's.
+  t.updateConnection(c.id, { ...base, name: "Renamed here", password: "changed" });
+  assert.equal(restoreBackup(t, backup, "long passphrase").secretsFilled, 0);
+  assert.equal(t.getPassword(c.id), "changed");
 });

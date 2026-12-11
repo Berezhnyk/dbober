@@ -86,7 +86,18 @@ app.use("/api/*", async (c, next) => {
   await next();
 });
 app.route("/api", createProjectsApi({ store, projects, knowledge }));
-app.route("/api", createBackupApi({ store, knowledge, version: VERSION }));
+app.route(
+  "/api",
+  createBackupApi({
+    store,
+    knowledge,
+    version: VERSION,
+    forget: async (id) => {
+      await db.forget(id);
+      azure.forget(id);
+    },
+  }),
+);
 app.route("/api", createApi({ store, db, azure, maxRows: config.maxRows, queryTimeoutMs: config.queryTimeoutMs }));
 
 // The built web UI, served from the same origin.

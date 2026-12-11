@@ -80,14 +80,24 @@ export function requestGuard(options: RequestGuardOptions): MiddlewareHandler {
       }
     }
 
-    const length = c.req.header("content-length");
-    const hasBody = length !== undefined ? Number(length) > 0 : c.req.header("transfer-encoding") !== undefined || c.req.raw.body !== null;
-    if (hasBody) {
+    if (await hasBody(c.req.raw)) {
       const type = (c.req.header("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
       if (!BODY_TYPES.includes(type)) return c.json({ error: "Send the request body as JSON.", code: "unsupported_media_type" }, 415);
     }
     return next();
   };
+}
+
+/**
+ * Whether a request carries a body. The Node adapter gives every non-GET request a body stream, even a
+ * browser's DELETE that sends nothing, so without a length or chunked encoding we look at what is there.
+ */
+async function hasBody(request: Request): Promise<boolean> {
+  const length = request.headers.get("content-length");
+  if (length !== null) return Number(length) > 0;
+  if (request.headers.get("transfer-encoding") !== null) return true;
+  if (request.body === null) return false;
+  return (await request.clone().arrayBuffer()).byteLength > 0;
 }
 
 function forbidden(c: Parameters<MiddlewareHandler>[0], message: string) {
