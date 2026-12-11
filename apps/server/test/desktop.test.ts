@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { describe, test } from "node:test";
 import { AiKeys, createAiKeysApi } from "../src/ai-keys.ts";
 import { PasswordAuth } from "../src/auth.ts";
 import { SecretBox } from "../src/crypto.ts";
-import { createDesktopApi, freePath, safeName } from "../src/desktop.ts";
+import { createDesktopApi, freePath, keyFromBase64, readFirstLine, safeName } from "../src/desktop.ts";
 import { Store } from "../src/store.ts";
 
 const dir = () => mkdtempSync(join(tmpdir(), "dbober-desktop-"));
@@ -119,5 +120,34 @@ describe("AI keys saved from the UI", () => {
       if (saved === undefined) delete process.env.GROQ_API_KEY;
       else process.env.GROQ_API_KEY = saved;
     }
+  });
+});
+
+describe("encryption key from the desktop shell", () => {
+  test("is the first line on stdin, even when it arrives in pieces", async () => {
+    const input = new PassThrough();
+    const line = readFirstLine(input);
+    input.write("abc");
+    input.write("def\nmore");
+    assert.equal(await line, "abcdef");
+  });
+
+  test("fails when stdin closes first, or nothing comes", async () => {
+    const closed = new PassThrough();
+    const line = readFirstLine(closed);
+    closed.end("partial");
+    await assert.rejects(line, /closed before/);
+    await assert.rejects(readFirstLine(new PassThrough(), 50), /no encryption key/);
+  });
+
+  test("must be 32 bytes of base64, the same form as secret.key", () => {
+    const key = Buffer.alloc(32, 7);
+    assert.deepEqual(keyFromBase64(key.toString("base64")), key);
+    assert.throws(() => keyFromBase64(Buffer.alloc(16).toString("base64")), /32 bytes/);
+    // A box from the keychain key opens what the secret.key file sealed.
+    const d = dir();
+    const sealed = SecretBox.fromDataDir(d).encrypt("hunter2");
+    const fileKey = readFileSync(join(d, "secret.key"), "utf8").trim();
+    assert.equal(new SecretBox(keyFromBase64(fileKey)).decrypt(sealed), "hunter2");
   });
 });

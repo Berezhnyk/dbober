@@ -14,6 +14,8 @@ export const config = {
   dataDir: resolve(env.DBOBER_DATA_DIR ?? "./data"),
   /** Encrypts saved connection passwords. When unset, a random key is generated once and kept in the data dir. */
   secret: env.DBOBER_SECRET || undefined,
+  /** The desktop shell sends the encryption key (base64, from the OS keychain) as the first line on stdin. */
+  keyFromStdin: env.DBOBER_KEY_FROM_STDIN === "1",
   /** When set, the UI and API ask for this password. */
   password: env.DBOBER_PASSWORD || undefined,
   /** An access token chosen by whoever starts DBober (the desktop shell), used instead of the generated one. */
