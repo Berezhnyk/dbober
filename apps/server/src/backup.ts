@@ -44,9 +44,17 @@ export interface RestoreResult {
   skipped: number;
   /** Connections restored without their password (no passphrase given, or the backup has none). */
   withoutSecrets: number;
+  /** Connections that were already here without a password and got it from this backup. */
+  secretsFilled: number;
 }
 
-export class BackupError extends Error {}
+export class BackupError extends Error {
+  readonly code?: "passphrase_required";
+  constructor(message: string, code?: "passphrase_required") {
+    super(message);
+    this.code = code;
+  }
+}
 
 const SCRYPT = { N: 1 << 15, r: 8, p: 1 };
 const CHECK = "dbober";
@@ -94,11 +102,15 @@ export function createBackup(store: Store, options: { passphrase?: string; app: 
   return { format: BACKUP_FORMAT, version: BACKUP_VERSION, app: options.app, createdAt: new Date().toISOString(), ...(secrets ? { secrets } : {}), tables };
 }
 
-export function restoreBackup(store: Store, backup: unknown, passphrase = ""): RestoreResult {
+export function restoreBackup(store: Store, backup: unknown, passphrase = "", options: { withoutSecrets?: boolean; filled?: string[] } = {}): RestoreResult {
   const b = backup as Partial<Backup> | null;
   if (!b || typeof b !== "object" || b.format !== BACKUP_FORMAT) throw new BackupError("This is not a DBober backup file.");
   if (typeof b.version !== "number" || b.version > BACKUP_VERSION) throw new BackupError("This backup comes from a newer DBober. Update DBober, then restore it.");
   if (!b.tables || typeof b.tables !== "object") throw new BackupError("This backup has no data.");
+
+  if (b.secrets && !passphrase && !options.withoutSecrets) {
+    throw new BackupError("This backup includes passwords. Enter its passphrase to restore them.", "passphrase_required");
+  }
 
   let key: Buffer | undefined;
   if (b.secrets && passphrase) {
@@ -111,7 +123,7 @@ export function restoreBackup(store: Store, backup: unknown, passphrase = ""): R
     }
   }
 
-  const result: RestoreResult = { added: {}, skipped: 0, withoutSecrets: 0 };
+  const result: RestoreResult = { added: {}, skipped: 0, withoutSecrets: 0, secretsFilled: 0 };
   store.db.exec("BEGIN");
   try {
     for (const table of BACKUP_TABLES) {
@@ -138,7 +150,19 @@ export function restoreBackup(store: Store, backup: unknown, passphrase = ""): R
         if (changes > 0) {
           added++;
           if (missingSecret) result.withoutSecrets++;
-        } else result.skipped++;
+        } else {
+          result.skipped++;
+          // Already here, perhaps from an earlier restore without the passphrase: add the password it lacks.
+          if (table === "connections" && row.password && typeof row.id === "string") {
+            const filled = store.db
+              .prepare("UPDATE connections SET password = ? WHERE id = ? AND (password IS NULL OR password = '')")
+              .run(row.password as string, row.id);
+            if (Number(filled.changes) > 0) {
+              result.secretsFilled++;
+              options.filled?.push(row.id);
+            }
+          }
+        }
       }
       result.added[table] = added;
     }
@@ -159,7 +183,18 @@ function toSqlValue(v: unknown): string | number | null {
   return JSON.stringify(v);
 }
 
-export function createBackupApi({ store, knowledge, version }: { store: Store; knowledge: KnowledgeService; version: string }) {
+export function createBackupApi({
+  store,
+  knowledge,
+  version,
+  forget,
+}: {
+  store: Store;
+  knowledge: KnowledgeService;
+  version: string;
+  /** Drops cached clients for a connection whose password changed. */
+  forget?: (id: string) => Promise<void> | void;
+}) {
   const api = new Hono();
 
   api.post("/backup/export", async (c) => {
@@ -176,14 +211,19 @@ export function createBackupApi({ store, knowledge, version }: { store: Store; k
   });
 
   api.post("/backup/import", async (c) => {
-    const body = (await c.req.json().catch(() => undefined)) as { backup?: unknown; passphrase?: unknown } | undefined;
+    const body = (await c.req.json().catch(() => undefined)) as { backup?: unknown; passphrase?: unknown; withoutSecrets?: unknown } | undefined;
     if (!body) return c.json({ error: "Send the backup file's contents." }, 400);
     try {
-      const result = restoreBackup(store, body.backup, typeof body.passphrase === "string" ? body.passphrase : "");
+      const filled: string[] = [];
+      const result = restoreBackup(store, body.backup, typeof body.passphrase === "string" ? body.passphrase : "", {
+        withoutSecrets: body.withoutSecrets === true,
+        filled,
+      });
+      for (const id of filled) await forget?.(id);
       for (const p of store.listProjects()) knowledge.reindex(p);
       return c.json(result);
     } catch (error) {
-      if (error instanceof BackupError) return c.json({ error: error.message }, 400);
+      if (error instanceof BackupError) return c.json({ error: error.message, ...(error.code ? { code: error.code } : {}) }, 400);
       throw error;
     }
   });

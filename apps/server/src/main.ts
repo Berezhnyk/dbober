@@ -21,7 +21,7 @@ import { CONTENT_SECURITY_POLICY, LoginLimiter, requestGuard } from "./security.
 import { Store } from "./store.ts";
 import type { AppInfo } from "./types.ts";
 
-const VERSION = "0.2.0";
+const VERSION = "0.2.1";
 
 const store = new Store(config.dataDir, SecretBox.fromDataDir(config.dataDir, config.secret));
 const db = new MySqlService(store);
@@ -86,7 +86,18 @@ app.use("/api/*", async (c, next) => {
   await next();
 });
 app.route("/api", createProjectsApi({ store, projects, knowledge }));
-app.route("/api", createBackupApi({ store, knowledge, version: VERSION }));
+app.route(
+  "/api",
+  createBackupApi({
+    store,
+    knowledge,
+    version: VERSION,
+    forget: async (id) => {
+      await db.forget(id);
+      azure.forget(id);
+    },
+  }),
+);
 app.route("/api", createApi({ store, db, azure, maxRows: config.maxRows, queryTimeoutMs: config.queryTimeoutMs }));
 
 // The built web UI, served from the same origin.

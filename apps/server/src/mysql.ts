@@ -144,7 +144,8 @@ export class MySqlService {
     try {
       c = await this.pool(id).getConnection();
     } catch (error) {
-      throw this.withHostHint(toDbError(error), this.store.getConnection(id)?.host);
+      const e = this.withHostHint(toDbError(error), this.store.getConnection(id)?.host);
+      throw missingPasswordHint(e, this.store.getConnection(id)?.hasPassword);
     }
     try {
       if (database) await c.query(`USE ${quoteId(database)}`);
@@ -635,6 +636,16 @@ function toWriteResult(header: unknown): ResultSet {
 }
 
 export const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "0.0.0.0"]);
+
+/** "Access denied" for a connection with no saved password, e.g. one restored from a backup without its passphrase. */
+export function missingPasswordHint(error: DbError, hasPassword: boolean | undefined): DbError {
+  if (error.code !== "ER_ACCESS_DENIED_ERROR" || hasPassword !== false) return error;
+  return new DbError(`${error.message}. This connection has no saved password. Edit it to add one.`, {
+    code: error.code,
+    sqlState: error.sqlState,
+    status: error.status,
+  });
+}
 
 /** The hint for "connection refused" on localhost inside Docker, or undefined. */
 export function dockerHostHint(error: DbError, host: string | undefined, inDocker: boolean): string | undefined {

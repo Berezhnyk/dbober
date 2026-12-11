@@ -3,11 +3,12 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { connectionAccessHook, projectAccessHook } from "../src/assistant-access.ts";
 import { PasswordAuth } from "../src/auth.ts";
 import { SecretBox } from "../src/crypto.ts";
-import { dockerHostHint, DbError } from "../src/mysql.ts";
+import { dockerHostHint, DbError, missingPasswordHint } from "../src/mysql.ts";
 import { hostAllowed, LoginLimiter, requestGuard } from "../src/security.ts";
 import { Store } from "../src/store.ts";
 
@@ -62,6 +63,26 @@ test("a body must be JSON or binary, not what a form or simple fetch can send", 
   assert.equal((await post("application/json; charset=utf-8")).status, 200);
   assert.equal((await post("application/octet-stream")).status, 200);
   assert.equal((await app.request("http://localhost:8080/api/x", { method: "POST" })).status, 200);
+});
+
+test("a browser DELETE with no body passes the body check on the real Node server", async () => {
+  const app = new Hono();
+  app.use("*", requestGuard({ allowedHosts: [], checkHost: true, trustProxy: false }));
+  app.delete("/api/x", (c) => c.body(null, 204));
+  app.post("/api/x", (c) => c.json({ ok: true }));
+  const server = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" });
+  await new Promise((r) => server.once("listening", r));
+  const { port } = server.address() as import("node:net").AddressInfo;
+  try {
+    const url = `http://127.0.0.1:${port}/api/x`;
+    const site = { "sec-fetch-site": "same-origin" };
+    assert.equal((await fetch(url, { method: "DELETE", headers: site })).status, 204);
+    assert.equal((await fetch(url, { method: "POST", headers: site })).status, 200);
+    assert.equal((await fetch(url, { method: "POST", headers: { ...site, "content-type": "text/plain" }, body: "{}" })).status, 415);
+    assert.equal((await fetch(url, { method: "DELETE", headers: { ...site, "content-type": "text/plain" }, body: "{}" })).status, 415);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
 });
 
 test("login limiter blocks a client after repeated failures, and only that client", () => {
@@ -139,4 +160,12 @@ test("a refused localhost in Docker gets a host.docker.internal hint", () => {
   assert.equal(dockerHostHint(refused, "localhost", false), undefined);
   assert.equal(dockerHostHint(refused, "db.internal", true), undefined);
   assert.equal(dockerHostHint(new DbError("Access denied", { code: "ER_ACCESS_DENIED_ERROR" }), "127.0.0.1", true), undefined);
+});
+
+test("access denied on a connection with no saved password says how to fix it", () => {
+  const denied = new DbError("Access denied for user 'app'@'10.0.0.2' (using password: NO)", { code: "ER_ACCESS_DENIED_ERROR" });
+  assert.match(missingPasswordHint(denied, false).message, /no saved password\. Edit it to add one\.$/);
+  assert.equal(missingPasswordHint(denied, true), denied);
+  const other = new DbError("Unknown database", { code: "ER_BAD_DB_ERROR" });
+  assert.equal(missingPasswordHint(other, false), other);
 });
