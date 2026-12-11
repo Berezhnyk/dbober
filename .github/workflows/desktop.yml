@@ -133,10 +133,14 @@ jobs:
           prerelease: false
           includeUpdaterJson: true
 
-      - name: Build (unsigned)
+      # macOS builds are signed ad hoc ("-"): an unsigned Apple Silicon app downloaded from the web is
+      # reported as "damaged", while an ad hoc signed one can be opened from System Settings.
+      - name: Build (not release-signed)
         if: env.RELEASE != 'true'
         working-directory: apps/desktop
-        run: pnpm tauri build --ci --no-sign --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.ci.conf.json
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
+        run: pnpm tauri build --ci ${{ runner.os != 'macOS' && '--no-sign' || '' }} --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.ci.conf.json
 
       - name: Keep the installers
         if: env.RELEASE != 'true'
