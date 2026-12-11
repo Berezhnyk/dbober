@@ -45,12 +45,20 @@ export async function exportReportPdf(root: HTMLElement, title: string, subtitle
   await settled(root);
   // Lay the report out at paper width (980px, see .report--pdf) for a moment, so text has the same
   // size on paper whatever the window; charts redraw to fit (they watch their size).
+  // That relayout would show as the page jumping to another width, so a cover hides it meanwhile.
+  // The cover sits outside the report, so it is not in the PDF.
+  const cover = document.createElement("div");
+  cover.className = "pdf-cover";
+  cover.setAttribute("role", "status");
+  cover.innerHTML = '<span class="spinner"></span><span>Preparing the PDF…</span>';
+  document.body.append(cover);
   root.classList.add("report--pdf");
   try {
     await new Promise((r) => setTimeout(r, 900));
     await render(root, title, subtitle, domToCanvas, jsPDF);
   } finally {
     root.classList.remove("report--pdf");
+    cover.remove();
   }
 }
 

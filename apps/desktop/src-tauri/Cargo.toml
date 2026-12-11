@@ -1,6 +1,6 @@
 [package]
 name = "dbober-desktop"
-version = "0.2.1"
+version = "0.3.0"
 description = "DBober, a lightweight database client, as a desktop app"
 license = "MIT"
 edition = "2021"

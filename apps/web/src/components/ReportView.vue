@@ -453,14 +453,16 @@ a.report__ktitle:hover {
 }
 .report__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
-  gap: var(--space-4);
+  gap: var(--space-3) var(--space-4);
   margin-bottom: var(--space-4);
 }
+/* The title keeps a readable width; when the actions don't fit beside it, they move to their own row. */
 .report__titles {
   display: grid;
   gap: var(--space-1);
-  flex: 1;
+  flex: 1 1 380px;
   min-width: 0;
 }
 .report__crumb {
@@ -487,10 +489,12 @@ a.report__ktitle:hover {
 }
 .report__actions {
   display: flex;
+  flex: 0 1 auto;
   align-items: center;
   gap: var(--space-2);
   flex-wrap: wrap;
   justify-content: flex-end;
+  margin-left: auto;
 }
 .report__actions .select {
   max-width: 220px;
@@ -559,9 +563,6 @@ a.report__ktitle:hover {
 @media (max-width: 900px) {
   .grid > :deep(.widget) {
     grid-column: span 12;
-  }
-  .report__head {
-    flex-direction: column;
   }
 }
 @media print {

@@ -485,3 +485,17 @@ kbd.key {
 .link-btn:hover {
   color: var(--color-accent-hover);
 }
+
+/* Covers the window while a report is laid out at paper width for its PDF. */
+.pdf-cover {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  background: var(--color-surface-sunken);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
