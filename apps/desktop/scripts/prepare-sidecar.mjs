@@ -45,10 +45,26 @@ function run(command, commandArgs, cwd = root) {
   execFileSync(command, commandArgs, { cwd, stdio: "inherit", shell: process.platform === "win32" });
 }
 
-async function download(url, file) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Download failed (${response.status}): ${url}`);
-  writeFileSync(file, Buffer.from(await response.arrayBuffer()));
+/** nodejs.org sometimes times out from CI runners, so each request is tried a few times. */
+async function fetchBytes(url, attempts = 4) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return Buffer.from(await response.arrayBuffer());
+    } catch (error) {
+      if (attempt >= attempts) throw new Error(`Download failed after ${attempts} tries: ${url} (${error.cause?.code ?? error.message})`);
+      const wait = 2 ** attempt * 1000;
+      console.warn(`Download of ${url} failed (${error.cause?.code ?? error.message}), retrying in ${wait / 1000} s…`);
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+}
+
+/** Downloads once into the cache folder; later builds reuse the file. */
+async function cached(url, file) {
+  if (!existsSync(file)) writeFileSync(file, await fetchBytes(url));
+  return file;
 }
 
 async function prepareNode() {
@@ -62,11 +78,9 @@ async function prepareNode() {
   mkdirSync(cacheDir, { recursive: true });
   const archive = join(cacheDir, dist.archive);
   const base = `https://nodejs.org/dist/v${NODE_VERSION}`;
-  if (!existsSync(archive)) {
-    console.log(`Downloading ${dist.archive}…`);
-    await download(`${base}/${dist.archive}`, archive);
-  }
-  const sums = await (await fetch(`${base}/SHASUMS256.txt`)).text();
+  if (!existsSync(archive)) console.log(`Downloading ${dist.archive}…`);
+  await cached(`${base}/${dist.archive}`, archive);
+  const sums = readFileSync(await cached(`${base}/SHASUMS256.txt`, join(cacheDir, `SHASUMS256-v${NODE_VERSION}.txt`)), "utf8");
   const expected = sums.split("\n").find((l) => l.endsWith(`  ${dist.archive}`))?.split(" ")[0];
   const actual = createHash("sha256").update(readFileSync(archive)).digest("hex");
   if (!expected || expected !== actual) {
