@@ -213,6 +213,21 @@ export interface AppInfo {
   aiConfigured: boolean;
   /** DBober runs in a container, so "localhost" means the container itself. */
   inDocker: boolean;
+  /** Running inside the desktop app. */
+  desktop: boolean;
+}
+
+/** A model provider's API key, as the AI models dialog shows it. The key itself never leaves the server. */
+export interface AiKeyStatus {
+  id: string;
+  name: string;
+  env: string;
+  /** Where to create a key. */
+  url: string;
+  /** "environment": set where DBober was started, read-only here. "saved": saved from the dialog. */
+  source: "environment" | "saved" | null;
+  /** The key's last four characters. */
+  hint: string | null;
 }
 
 export type ColumnDraft = {

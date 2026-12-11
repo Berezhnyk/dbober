@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A desktop app for macOS (Apple Silicon and Intel), Windows and Linux, built with Tauri. It runs DBober without Docker, signs in by itself, and updates from GitHub Releases after asking. See `apps/desktop/README.md`.
+- **AI models**: add API keys for Anthropic, OpenAI, Google Gemini, OpenRouter, Mistral or Groq from the UI. They are stored encrypted and work without a restart. Keys set in the environment still win.
+
 ## 0.2.1
 
 ### Fixed

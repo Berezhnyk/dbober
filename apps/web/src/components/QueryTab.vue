@@ -2,8 +2,8 @@
 import type { SQLNamespace } from "@codemirror/lang-sql";
 import { computed, onMounted, ref, shallowRef, watch } from "vue";
 import { ApiError, api, type HistoryEntry, type ResultSet, type SavedQuery } from "../lib/api.ts";
-import { download, toCsv, toJson } from "../lib/export.ts";
-import { askAi, connectionById, errorText, loadDatabases, loadSchema, refreshSchema, schemaVersion, state, toast, type Tab } from "../lib/state.ts";
+import { toCsv, toJson } from "../lib/export.ts";
+import { askAi, connectionById, errorText, loadDatabases, loadSchema, refreshSchema, saveFile, schemaVersion, state, toast, type Tab } from "../lib/state.ts";
 import DataGrid from "./DataGrid.vue";
 import Icon from "./Icon.vue";
 import SqlEditor from "./SqlEditor.vue";
@@ -134,8 +134,8 @@ function exportResult(kind: "csv" | "json") {
   const r = current.value;
   if (!r?.fields || !r.rows) return;
   const name = `${props.tab.title.replace(/[^\w-]+/g, "_")}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "")}`;
-  if (kind === "csv") download(`${name}.csv`, toCsv(r.fields, r.rows), "text/csv");
-  else download(`${name}.json`, toJson(r.fields, r.rows), "application/json");
+  if (kind === "csv") void saveFile(`${name}.csv`, toCsv(r.fields, r.rows), "text/csv");
+  else void saveFile(`${name}.json`, toJson(r.fields, r.rows), "application/json");
 }
 
 function fixWithAi() {

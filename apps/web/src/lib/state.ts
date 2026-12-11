@@ -1,4 +1,5 @@
 import { computed, reactive, watch } from "vue";
+import { download } from "./export.ts";
 import { api, type AppInfo, type AzureKind, type AzureResources, type Connection, type KnowledgeInput, type Project, type Relations, type TableSummary } from "./api.ts";
 
 export type TabKind = "query" | "table" | "relations" | "azure-table" | "azure-container" | "azure-queue" | "project" | "report";
@@ -93,6 +94,7 @@ export const state = reactive({
   paletteOpen: false,
   connectionDialog: null as null | { mode: "create" } | { mode: "edit"; connection: Connection },
   backupDialog: null as null | "export" | "import",
+  aiKeysDialog: false,
   createTableDialog: null as null | { connectionId: string; database: string },
   createAzureDialog: null as null | { connectionId: string; kind: AzureKind },
   /** A message for the assistant, sent by a button somewhere in the app ("Explain", "Fix with AI"). */
@@ -346,4 +348,18 @@ export function closeTab(id: string) {
   if (index < 0) return;
   state.tabs.splice(index, 1);
   if (state.activeTabId === id) state.activeTabId = (state.tabs[index] ?? state.tabs[index - 1])?.id ?? null;
+}
+
+/**
+ * Hands a file to the person: a browser download, or in the desktop app, where webviews treat
+ * downloads differently on each platform, a file saved in the Downloads folder.
+ */
+export async function saveFile(filename: string, text: string, type: string) {
+  if (!state.info?.desktop) return download(filename, text, type);
+  try {
+    const { path } = await api.saveDownload(filename, text);
+    toast(`Saved to ${path}`, "success", 6000);
+  } catch (e) {
+    toast(errorText(e), "danger");
+  }
 }

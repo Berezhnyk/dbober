@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef, watch } from "vue";
 import { api, type FilterOp, type RowChange, type RowsPage } from "../lib/api.ts";
-import { download, toCsv } from "../lib/export.ts";
-import { connectionById, errorText, openQueryTab, toast, type Tab } from "../lib/state.ts";
+import { toCsv } from "../lib/export.ts";
+import { connectionById, errorText, openQueryTab, saveFile, toast, type Tab } from "../lib/state.ts";
 import DataGrid from "./DataGrid.vue";
 import Icon from "./Icon.vue";
 import SqlPreviewDialog from "./SqlPreviewDialog.vue";
@@ -174,7 +174,7 @@ function openAsQuery() {
 }
 
 function exportCsv() {
-  if (page.value) download(`${props.tab.table}.csv`, toCsv(page.value.fields, page.value.rows), "text/csv");
+  if (page.value) void saveFile(`${props.tab.table}.csv`, toCsv(page.value.fields, page.value.rows), "text/csv");
 }
 
 const total = computed(() => page.value?.total ?? null);

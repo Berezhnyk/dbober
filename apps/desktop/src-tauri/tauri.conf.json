@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "DBober",
+  "version": "../package.json",
+  "identifier": "app.dbober.desktop",
+  "build": {
+    "beforeBuildCommand": "node scripts/prepare-sidecar.mjs",
+    "frontendDist": "../loading"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg", "nsis", "msi", "appimage", "deb", "rpm"],
+    "createUpdaterArtifacts": true,
+    "category": "DeveloperTool",
+    "shortDescription": "A lightweight database client with an AI assistant",
+    "longDescription": "DBober is a lightweight client for MySQL and Azure Storage, with projects, semantic models, reports and an AI assistant built in.",
+    "copyright": "Copyright © Ivan Berezhnyk",
+    "homepage": "https://dbober.app",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "externalBin": ["binaries/node"],
+    "resources": {
+      "resources/server/main.mjs": "server/main.mjs",
+      "resources/server/main.mjs.LEGAL.txt": "server/main.mjs.LEGAL.txt",
+      "resources/web/": "web/"
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "entitlements": "Entitlements.plist",
+      "hardenedRuntime": true
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "nsis": { "installMode": "currentUser" }
+    },
+    "linux": {
+      "deb": { "section": "database" },
+      "rpm": { "release": "1" }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY",
+      "endpoints": ["https://github.com/Berezhnyk/dbober/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
+  }
+}
