@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.1
+
+### Fixed
+
+- Delete buttons (connections, history, saved queries, projects, reports, knowledge, Azure items) failed with "Send the request body as JSON." because a browser DELETE without a body was treated as having one.
+- Restoring a backup that includes passwords without its passphrase no longer drops them silently: DBober asks for the passphrase, or restores without passwords when you choose so.
+- Restoring again with the passphrase adds the passwords a first restore left out, without changing anything else.
+- "Access denied" on a MySQL connection with no saved password says to edit the connection and add one.
+
+## 0.2.0
 
 Ready for a public release: safer by default and easier to start with.
 
@@ -21,13 +30,6 @@ Ready for a public release: safer by default and easier to start with.
 - **Back up and restore** connections, saved queries and projects, with passwords sealed by a passphrase.
 - In Docker, new connections suggest `host.docker.internal`, and a refused `localhost` explains why.
 - A first-run screen with tips for Docker, sample data and the assistant, and a way to restore a backup.
-
-### Fixed
-
-- Delete buttons (connections, history, saved queries, projects, reports, knowledge, Azure items) failed with "Send the request body as JSON." because a browser DELETE without a body was treated as having one.
-- Restoring a backup that includes passwords without its passphrase no longer drops them silently: DBober asks for the passphrase, or restores without passwords when you choose so.
-- Restoring again with the passphrase adds the passwords a first restore left out, without changing anything else.
-- "Access denied" on a MySQL connection with no saved password says to edit the connection and add one.
 
 ## 0.1.0
 

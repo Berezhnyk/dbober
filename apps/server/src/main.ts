@@ -21,7 +21,7 @@ import { CONTENT_SECURITY_POLICY, LoginLimiter, requestGuard } from "./security.
 import { Store } from "./store.ts";
 import type { AppInfo } from "./types.ts";
 
-const VERSION = "0.2.0";
+const VERSION = "0.2.1";
 
 const store = new Store(config.dataDir, SecretBox.fromDataDir(config.dataDir, config.secret));
 const db = new MySqlService(store);
