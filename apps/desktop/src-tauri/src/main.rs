@@ -131,9 +131,11 @@ fn open_external(app: &AppHandle, url: &Url) {
 /// Starts the server and returns the sign-in URL once it answers.
 async fn start_server(app: &AppHandle) -> Result<Url, String> {
     let paths = app.path();
-    let data_dir = paths.app_data_dir().map_err(|e| format!("No app data folder: {e}"))?;
-    let log_dir = paths.app_log_dir().map_err(|e| format!("No log folder: {e}"))?;
-    let resources = paths.resource_dir().map_err(|e| format!("No resource folder: {e}"))?;
+    // On Windows, Tauri returns extended-length paths (\\?\C:\...). Node cannot resolve its main
+    // script from one, so use plain paths everywhere.
+    let data_dir = plain(paths.app_data_dir().map_err(|e| format!("No app data folder: {e}"))?);
+    let log_dir = plain(paths.app_log_dir().map_err(|e| format!("No log folder: {e}"))?);
+    let resources = plain(paths.resource_dir().map_err(|e| format!("No resource folder: {e}"))?);
     fs::create_dir_all(&data_dir).map_err(|e| format!("Could not create {}: {e}", data_dir.display()))?;
     fs::create_dir_all(&log_dir).map_err(|e| format!("Could not create {}: {e}", log_dir.display()))?;
     let log_path = log_dir.join("server.log");
@@ -290,6 +292,11 @@ fn free_path(dir: &Path, name: &str) -> PathBuf {
         .map(|i| dir.join(format!("{stem} ({i}){ext}")))
         .find(|p| !p.exists())
         .unwrap()
+}
+
+/// `\\?\C:\Program Files\DBober` becomes `C:\Program Files\DBober`; other paths stay as they are.
+fn plain(path: PathBuf) -> PathBuf {
+    dunce::simplified(&path).to_path_buf()
 }
 
 fn path_arg(path: &Path) -> String {
