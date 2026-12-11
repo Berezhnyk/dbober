@@ -3,15 +3,21 @@ import { resolve } from "node:path";
 
 const env = process.env;
 
+/** Started by the desktop app's shell: localhost only, a per-launch token, and exit when the shell exits. */
+const desktop = env.DBOBER_DESKTOP === "1";
+
 export const config = {
   port: Number(env.PORT ?? 8080),
-  host: env.HOST ?? "0.0.0.0",
+  host: env.HOST ?? (desktop ? "127.0.0.1" : "0.0.0.0"),
+  desktop,
   /** Where DBober keeps its own SQLite database, the encryption key and agent sessions. */
   dataDir: resolve(env.DBOBER_DATA_DIR ?? "./data"),
   /** Encrypts saved connection passwords. When unset, a random key is generated once and kept in the data dir. */
   secret: env.DBOBER_SECRET || undefined,
   /** When set, the UI and API ask for this password. */
   password: env.DBOBER_PASSWORD || undefined,
+  /** An access token chosen by whoever starts DBober (the desktop shell), used instead of the generated one. */
+  accessToken: env.DBOBER_ACCESS_TOKEN || undefined,
   /** "off" turns sign-in off. Otherwise DBober asks for DBOBER_PASSWORD, or for a generated access token. */
   authSetting: env.DBOBER_AUTH || undefined,
   /** Host names DBober answers to besides localhost, IP addresses and single-label names. */

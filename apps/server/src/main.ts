@@ -7,6 +7,7 @@ import { Hono } from "hono";
 import { secureHeaders } from "hono/secure-headers";
 import { createAgent } from "./agent.ts";
 import { createInsightsAgent } from "./agent-insights.ts";
+import { AiKeys, createAiKeysApi } from "./ai-keys.ts";
 import { AzureStorageService } from "./azure.ts";
 import { PasswordAuth } from "./auth.ts";
 import { config } from "./config.ts";
@@ -15,24 +16,37 @@ import { MySqlService } from "./mysql.ts";
 import { KnowledgeService } from "./knowledge.ts";
 import { ProjectService } from "./projects.ts";
 import { createBackupApi } from "./backup.ts";
+import { createDesktopApi, exitWithParent } from "./desktop.ts";
 import { createApi } from "./routes.ts";
 import { createProjectsApi } from "./routes-projects.ts";
 import { CONTENT_SECURITY_POLICY, LoginLimiter, requestGuard } from "./security.ts";
 import { Store } from "./store.ts";
 import type { AppInfo } from "./types.ts";
 
-const VERSION = "0.2.1";
+const VERSION = "0.3.0";
 
 const store = new Store(config.dataDir, SecretBox.fromDataDir(config.dataDir, config.secret));
 const db = new MySqlService(store);
 const azure = new AzureStorageService(store);
 db.inDocker = config.inDocker;
-const auth = new PasswordAuth({ password: config.password, setting: config.authSetting, dataDir: config.dataDir, trustProxy: config.trustProxy });
+const auth = new PasswordAuth({
+  password: config.password,
+  setting: config.authSetting,
+  dataDir: config.dataDir,
+  token: config.accessToken,
+  trustProxy: config.trustProxy,
+});
+// Before the agents start, so saved model keys are in the environment they read.
+const aiKeys = new AiKeys(store);
 const agent = createAgent({ store, db, azure, auth, ...config });
 const projects = new ProjectService(store, db, azure, { maxRows: config.maxRows, queryTimeoutMs: config.queryTimeoutMs, azureScanLimit: config.azureScanLimit });
 const knowledge = new KnowledgeService(store, projects);
 projects.onModelSaved = (project) => knowledge.reindex(project);
 const insights = createInsightsAgent({ store, db, projects, knowledge, auth, ...config });
+// klymbak caches which models have a key for a few seconds; a changed key should show at once.
+aiKeys.onChange = async () => {
+  await Promise.all([agent.runtime.models.refresh(), insights.runtime.models.refresh()]);
+};
 
 const app = new Hono();
 app.use("*", secureHeaders({ crossOriginEmbedderPolicy: false, contentSecurityPolicy: CONTENT_SECURITY_POLICY }));
@@ -49,6 +63,7 @@ app.get("/api/info", async (c) => {
     authenticated: auth.isAuthenticated(c),
     aiConfigured: Boolean(agentConfig?.models.length),
     inDocker: config.inDocker,
+    desktop: config.desktop,
   };
   return c.json(info);
 });
@@ -85,6 +100,8 @@ app.use("/api/*", async (c, next) => {
   if (!auth.isAuthenticated(c)) return c.json({ error: "Sign in first.", code: "unauthorized" }, 401);
   await next();
 });
+app.route("/api", createAiKeysApi(aiKeys));
+if (config.desktop) app.route("/api", createDesktopApi());
 app.route("/api", createProjectsApi({ store, projects, knowledge }));
 app.route(
   "/api",
@@ -115,7 +132,9 @@ await insights.start();
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, () => {
   const url = config.publicUrl ?? `http://localhost:${config.port}`;
   console.log(`DBober ${VERSION} on ${url}`);
-  if (auth.mode === "token") {
+  if (config.desktop) {
+    // The shell opens the window itself and waits for /healthz; nothing to print.
+  } else if (auth.mode === "token") {
     console.log(`Sign in with this link (the access token is also in ${auth.tokenFile}):`);
     console.log(`  ${url}/#token=${auth.token}`);
     if (!config.publicUrl && config.inDocker) console.log("  (Change the port if you mapped DBober to another one, or set DBOBER_PUBLIC_URL.)");
@@ -127,13 +146,16 @@ const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hos
   }
 });
 
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, async () => {
-    server.close();
-    await agent.stop().catch(() => {});
-    await insights.stop().catch(() => {});
-    await db.closeAll();
-    store.close();
-    process.exit(0);
-  });
+let stopping = false;
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  server.close();
+  await agent.stop().catch(() => {});
+  await insights.stop().catch(() => {});
+  await db.closeAll();
+  store.close();
+  process.exit(0);
 }
+for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, shutdown);
+if (config.desktop) exitWithParent(shutdown);

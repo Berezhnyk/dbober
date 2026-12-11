@@ -1,0 +1,18 @@
+{
+  "name": "desktop",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "DBober as a desktop app: a Tauri shell around the DBober server.",
+  "scripts": {
+    "prepare-sidecar": "node scripts/prepare-sidecar.mjs",
+    "tauri": "tauri",
+    "dev": "node scripts/prepare-sidecar.mjs && tauri dev",
+    "build": "tauri build",
+    "test": "node --test scripts/*.test.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
+    "esbuild": "^0.28.2"
+  }
+}

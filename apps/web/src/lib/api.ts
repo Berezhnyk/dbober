@@ -1,4 +1,5 @@
 import type {
+  AiKeyStatus,
   AppInfo,
   AzureResources,
   BlobDetails,
@@ -89,6 +90,11 @@ const az = (id: string) => `/connections/${enc(id)}/azure`;
 
 export const api = {
   info: () => request<AppInfo>("GET", "/info"),
+  aiKeys: () => request<AiKeyStatus[]>("GET", "/settings/ai-keys"),
+  setAiKey: (id: string, key: string) => request<AiKeyStatus[]>("PUT", `/settings/ai-keys/${enc(id)}`, { key }),
+  removeAiKey: (id: string) => request<AiKeyStatus[]>("DELETE", `/settings/ai-keys/${enc(id)}`),
+  /** Desktop app only: saves a file in the Downloads folder and returns its path. */
+  saveDownload: (name: string, content: string) => request<{ path: string }>("POST", "/desktop/save", { name, content }),
   login: (password: string) => request<{ ok: true }>("POST", "/auth/login", { password }),
   logout: () => request<{ ok: true }>("POST", "/auth/logout"),
 

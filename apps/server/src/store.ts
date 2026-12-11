@@ -138,6 +138,10 @@ CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
   title, body, tags, terms, item_id UNINDEXED, project_id UNINDEXED,
   tokenize = 'unicode61 remove_diacritics 2'
 );
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS conversations (
   session_id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -171,6 +175,19 @@ export class Store {
 
   close() {
     this.db.close();
+  }
+
+  // Settings ----------------------------------------------------------------
+
+  getSetting(key: string): string | undefined {
+    const row = this.db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as Row | undefined;
+    return typeof row?.value === "string" ? row.value : undefined;
+  }
+
+  /** Null removes the setting. */
+  setSetting(key: string, value: string | null) {
+    if (value === null) this.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
+    else this.db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
   }
 
   // Connections -------------------------------------------------------------

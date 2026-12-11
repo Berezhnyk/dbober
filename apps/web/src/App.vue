@@ -4,6 +4,7 @@ import AiPanel from "./components/AiPanel.vue";
 import AzureContainerTab from "./components/AzureContainerTab.vue";
 import AzureQueueTab from "./components/AzureQueueTab.vue";
 import AzureTableTab from "./components/AzureTableTab.vue";
+import AiKeysDialog from "./components/AiKeysDialog.vue";
 import BackupDialog from "./components/BackupDialog.vue";
 import CreateAzureDialog from "./components/CreateAzureDialog.vue";
 import CommandPalette from "./components/CommandPalette.vue";
@@ -225,10 +226,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
       <button class="btn btn--sm" :class="state.aiOpen ? 'btn--primary' : ''" type="button" :aria-pressed="state.aiOpen" title="Assistant (Cmd/Ctrl+I)" @click="state.aiOpen = !state.aiOpen">
         <Icon name="sparkles" :size="14" /> Assistant
       </button>
+      <button class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="AI models" title="AI models" @click="state.aiKeysDialog = true"><Icon name="key" /></button>
       <button class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="Back up and restore" title="Back up and restore" @click="state.backupDialog = 'export'">
         <Icon name="save" />
       </button>
-      <button v-if="state.info?.authRequired" class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="Sign out" title="Sign out" @click="logout"><Icon name="logout" /></button>
+      <button v-if="state.info?.authRequired && !state.info.desktop" class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="Sign out" title="Sign out" @click="logout"><Icon name="logout" /></button>
     </header>
 
     <aside class="sidebar">
@@ -292,7 +294,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
           </p>
           <p v-else>
             Add a MySQL server to browse tables, run queries and see how they relate, or an Azure Storage account to work with its tables, blobs and
-            queues. Passwords and keys are stored encrypted on the server.
+            queues. Passwords and keys are stored encrypted {{ state.info?.desktop ? "on this computer" : "on the server" }}.
           </p>
           <div class="welcome__actions">
             <button v-if="state.connections.some((c) => c.kind !== 'azure-storage')" class="btn btn--primary" type="button" @click="newQuery">
@@ -310,13 +312,13 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
               <Icon name="server" :size="14" />
               <span>A MySQL on this computer is <code>host.docker.internal</code> from DBober's container, not <code>localhost</code>.</span>
             </li>
-            <li>
+            <li v-if="!state.info?.desktop">
               <Icon name="database" :size="14" />
               <span>Want sample data first? Run <code>docker compose --profile demo up -d</code> for a demo MySQL, Azurite and two sample projects.</span>
             </li>
             <li v-if="state.info && !state.info.aiConfigured">
               <Icon name="sparkles" :size="14" />
-              <span>For the assistant, add a model key such as <code>ANTHROPIC_API_KEY</code> to <code>.env</code> and restart DBober.</span>
+              <span>For the assistant, <button class="link-btn" type="button" @click="state.aiKeysDialog = true">add a model key</button>.</span>
             </li>
           </ul>
         </div>
@@ -328,6 +330,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
       <AiPanel class="assistant" />
     </template>
 
+    <AiKeysDialog v-if="state.aiKeysDialog" @close="state.aiKeysDialog = false" />
     <BackupDialog v-if="state.backupDialog" :mode="state.backupDialog" @close="state.backupDialog = null" />
     <ConnectionDialog
       v-if="state.connectionDialog"

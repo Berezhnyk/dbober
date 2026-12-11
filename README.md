@@ -51,6 +51,12 @@ A MySQL on your own machine is reachable from the container as `host.docker.inte
 
 The demo profile also starts [Azurite](https://github.com/Azure/Azurite), the Azure Storage emulator, and fills it with sample tables (`Customers`, `Devices`), blob containers (`invoices`, `assets`) and queues (`orders-to-ship`, `emails`). Add an **Azure Storage** connection, choose **Connection string** and press **Fill in Azurite** (host `azurite`).
 
+## Desktop app
+
+DBober also runs as a desktop app for macOS (Apple Silicon and Intel), Windows and Linux, with no Docker. Download it from [GitHub Releases](https://github.com/Berezhnyk/dbober/releases). It runs the same server on your computer, keeps its data in your user folder, reaches a MySQL on your machine as `localhost`, and updates itself when a new release is published. Add a model key for the assistant under **AI models** (the key button at the top right).
+
+How it is built and released: [apps/desktop/README.md](apps/desktop/README.md).
+
 ## Projects, semantic models and reports
 
 Switch the sidebar to **Projects** and press **+**. A project groups saved connections; each one gets an **alias** (such as `shop`) that the semantic model, conversations and reports use to refer to it, and optionally a default database.

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { api, ApiError } from "../lib/api.ts";
-import { errorText, loadConnections, loadProjects, toast } from "../lib/state.ts";
+import { errorText, loadConnections, loadProjects, saveFile, state, toast } from "../lib/state.ts";
 import Icon from "./Icon.vue";
 import Modal from "./Modal.vue";
 
@@ -34,13 +34,9 @@ async function exportBackup() {
   busy.value = true;
   try {
     const backup = await api.exportBackup(includeSecrets.value ? passphrase.value : "");
-    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `dbober-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
-    toast("Backup downloaded.", "success");
+    const name = `dbober-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    await saveFile(name, JSON.stringify(backup, null, 2), "application/json");
+    if (!state.info?.desktop) toast("Backup downloaded.", "success");
     emit("close");
   } catch (e) {
     error.value = errorText(e);

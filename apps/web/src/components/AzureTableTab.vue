@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from "vue";
 import { api, type AzureEntity, type EdmType, type EntitiesPage, type EntityChange, type ResultField } from "../lib/api.ts";
-import { download, toCsv } from "../lib/export.ts";
-import { askAi, connectionById, errorText, schemaVersion, toast, type Tab } from "../lib/state.ts";
+import { toCsv } from "../lib/export.ts";
+import { askAi, connectionById, errorText, schemaVersion, saveFile, toast, type Tab } from "../lib/state.ts";
 import AzurePane from "./AzurePane.vue";
 import DataGrid from "./DataGrid.vue";
 import EntityPanel from "./EntityPanel.vue";
@@ -174,7 +174,7 @@ async function apply() {
 }
 
 function exportCsv() {
-  download(`${table.value}.csv`, toCsv(fields.value, rows.value), "text/csv");
+  void saveFile(`${table.value}.csv`, toCsv(fields.value, rows.value), "text/csv");
 }
 
 function ask() {

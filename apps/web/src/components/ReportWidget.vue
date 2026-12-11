@@ -233,12 +233,16 @@ const isTable = computed(() => props.widget.type === "table" || (props.widget.ty
 }
 .widget__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   min-height: var(--control-height-sm);
   margin-bottom: var(--space-2);
 }
+/* The title keeps its width; in a narrow widget the tools move below it instead of squeezing it. */
 .widget__title {
+  flex: 0 1 auto;
+  min-width: min(100%, 160px);
   margin: 0;
   color: var(--color-text-muted);
   font-size: var(--text-sm);

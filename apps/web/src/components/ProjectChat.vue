@@ -148,9 +148,10 @@ async function remove(id: string) {
       <div v-if="state.info && !state.info.aiConfigured" class="empty">
         <h2>Connect a model</h2>
         <p>
-          Conversations need a model. Set an API key such as <code>ANTHROPIC_API_KEY</code> or <code>OPENAI_API_KEY</code> in <code>.env</code>, or point
-          <code>LMSTUDIO_URL</code> or <code>OLLAMA_URL</code> at a local model, then restart DBober.
+          Conversations need a model. Add an API key for Anthropic, OpenAI or another provider, or start DBober with
+          <code>LMSTUDIO_URL</code> or <code>OLLAMA_URL</code> pointing at a local model.
         </p>
+        <button class="btn btn--primary btn--sm" type="button" @click="state.aiKeysDialog = true"><Icon name="key" :size="13" /> Add a model key</button>
       </div>
       <template v-else>
         <div v-if="!latestValid" class="notice notice--warning chat__notice">

@@ -19,6 +19,8 @@ export interface AuthOptions {
   /** "off" turns sign-in off. Anything else (or unset) keeps it on. */
   setting?: string;
   dataDir?: string;
+  /** A token given from outside (the desktop shell), used instead of the generated, saved one. */
+  token?: string;
   /** Secure cookies when a proxy says the request came over HTTPS. */
   trustProxy?: boolean;
 }
@@ -44,6 +46,9 @@ export class PasswordAuth {
       this.secret = o.password;
     } else if (o.setting?.toLowerCase() === "off" || !o.dataDir) {
       this.mode = "off";
+    } else if (o.token) {
+      this.mode = "token";
+      this.secret = o.token;
     } else {
       this.mode = "token";
       this.tokenFile = join(o.dataDir, "access-token");

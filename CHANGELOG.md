@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0
+
+### Added
+
+- A desktop app for macOS (Apple Silicon and Intel), Windows and Linux, built with Tauri. It runs DBober without Docker, signs in by itself, and updates from GitHub Releases after asking. See `apps/desktop/README.md`.
+- **AI models**: add API keys for Anthropic, OpenAI, Google Gemini, OpenRouter, Mistral or Groq from the UI. They are stored encrypted and work without a restart. Keys set in the environment still win.
+
+### Fixed
+
+- Report titles and descriptions were squeezed into a narrow column when the header's buttons took the room; the buttons now move to their own row. Widget titles in edit mode no longer squeeze either.
+- Exporting a report as PDF no longer shows the page jumping to paper width while it is drawn.
+
 ## 0.2.1
 
 ### Fixed
