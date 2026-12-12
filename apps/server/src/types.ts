@@ -16,7 +16,7 @@ export interface SslOptions {
 }
 
 /** What a saved connection talks to. */
-export type ConnectionKind = "mysql" | "azure-storage";
+export type ConnectionKind = "mysql" | "azure-storage" | "delta";
 
 /** How DBober signs in to an Azure Storage account. */
 export type AzureAuth = "connectionString" | "accountKey" | "sas" | "entra";
@@ -43,6 +43,65 @@ export interface AzureStorageOptions {
   clientId?: string;
 }
 
+/** Where a Delta Lake lives. */
+export type DeltaStorage = "local" | "s3" | "azure" | "gcs";
+
+/**
+ * How DBober signs in to the lake's storage. The secret (S3 secret access key, Azure connection
+ * string, account key or client secret, GCS HMAC secret) travels in ConnectionInput.password.
+ * - s3: "keys" (access key id + secret) or "anonymous" (public buckets)
+ * - azure: "connectionString", "accountKey", "servicePrincipal", "credentialChain" (Azure CLI,
+ *   managed identity, environment) or "anonymous"
+ * - gcs: "hmac"
+ */
+export type DeltaAuth =
+  | "none"
+  | "keys"
+  | "anonymous"
+  | "connectionString"
+  | "accountKey"
+  | "servicePrincipal"
+  | "credentialChain"
+  | "hmac";
+
+/** A Delta table listed by hand: shown as `schema.name` (schema "main" unless set). */
+export interface DeltaTableRef {
+  name: string;
+  /** Full URI or path, or a path relative to the lake location. */
+  path: string;
+  schema?: string;
+}
+
+/** Delta Lake settings. Delta connections are always read-only. */
+export interface DeltaLakeOptions {
+  storage: DeltaStorage;
+  /**
+   * The lake root: a folder on the DBober machine, s3://bucket/prefix, gs://bucket/prefix,
+   * az://container/prefix or abfss://container@account.dfs.core.windows.net/prefix.
+   */
+  location: string;
+  /** Look for tables (folders with a _delta_log) under the location. Default true. */
+  discover?: boolean;
+  /** Folder levels below the location searched for tables, 0 to 3. Default 2. */
+  depth?: number;
+  tables?: DeltaTableRef[];
+  auth: DeltaAuth;
+  /** S3: region, e.g. eu-central-1. */
+  region?: string;
+  /** S3-compatible stores (MinIO, R2, ...): host[:port] of the endpoint. */
+  endpoint?: string;
+  /** S3: "path" for most S3-compatible stores, "vhost" (default) for AWS. */
+  urlStyle?: "vhost" | "path";
+  /** S3: false for a plain http endpoint. Default true. */
+  useSsl?: boolean;
+  /** S3 access key id, or GCS HMAC key id. */
+  keyId?: string;
+  /** Azure: storage account name (all methods but a connection string). */
+  accountName?: string;
+  tenantId?: string;
+  clientId?: string;
+}
+
 export interface ConnectionInput {
   /** "mysql" when omitted. */
   kind?: ConnectionKind;
@@ -60,6 +119,8 @@ export interface ConnectionInput {
   ssl: SslOptions;
   /** Set for Azure Storage connections. host, port and user are unused for them. */
   azure?: AzureStorageOptions;
+  /** Set for Delta Lake connections. host, port and user are unused for them. */
+  delta?: DeltaLakeOptions;
 }
 
 /** A saved connection as the API returns it: never with its password. */
@@ -119,6 +180,8 @@ export interface TableDetails extends TableSummary {
   referencedBy: ForeignKey[];
   primaryKey: string[];
   ddl: string;
+  /** Set for Delta tables. */
+  delta?: DeltaTableInfo;
 }
 
 export interface Relations {
@@ -168,6 +231,8 @@ export interface RowsPage {
 }
 
 export interface RowsQuery {
+  /** Delta Lake time travel: read the table as of this version, or as of this time (ISO 8601). */
+  asOf?: { version?: number; timestamp?: string };
   offset?: number;
   limit?: number;
   orderBy?: string;
@@ -270,6 +335,45 @@ export interface ConnectionTestResult {
   summary: string;
   /** Azure: services that answered with an error (others worked). */
   warnings?: string[];
+}
+
+// Delta Lake -------------------------------------------------------------------------
+
+/** One commit from a Delta table's transaction log. */
+export interface DeltaCommit {
+  version: number;
+  /** ISO 8601. */
+  timestamp: string | null;
+  operation: string | null;
+  parameters: Record<string, unknown>;
+  metrics: Record<string, unknown>;
+  /** Writer, e.g. "delta-rs.0.25" or "Apache-Spark/3.5 Delta-Lake/3.2". */
+  engine: string | null;
+  user: string | null;
+}
+
+export interface DeltaHistory {
+  commits: DeltaCommit[];
+  /** True when the log holds more commits than were read. */
+  more: boolean;
+  /** Oldest version still in the JSON log (older ones were cleaned up after a checkpoint). */
+  oldestAvailable: number | null;
+}
+
+/** What TableDetails.delta holds for a Delta table. */
+export interface DeltaTableInfo {
+  path: string;
+  version: number | null;
+  partitionColumns: string[];
+  description: string | null;
+  properties: Record<string, string>;
+  minReaderVersion: number | null;
+  minWriterVersion: number | null;
+  readerFeatures: string[];
+  writerFeatures: string[];
+  files: number | null;
+  createdAt: string | null;
+  lastCommitAt: string | null;
 }
 
 // Azure Storage ----------------------------------------------------------------------

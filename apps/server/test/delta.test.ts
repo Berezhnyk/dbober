@@ -1,0 +1,208 @@
+/**
+ * Delta Lake tests read the sample lake in demo/delta/shop. They need DuckDB's extensions
+ * (`pnpm --filter server fetch-duckdb-extensions`) and are skipped without them.
+ * With DBOBER_TEST_AZURITE (see azure.test.ts) the lake is also read from Azurite.
+ */
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { after, before, describe, test } from "node:test";
+import { SecretBox } from "../src/crypto.ts";
+import { DeltaService, DUCKDB_VERSION, duckPlatform, secretStatement } from "../src/delta.ts";
+import { SqlEngines } from "../src/engines.ts";
+import { parseConnection } from "../src/routes.ts";
+import { Store } from "../src/store.ts";
+
+const here = fileURLToPath(new URL(".", import.meta.url));
+const lakeDir = resolve(here, "../../../demo/delta/shop");
+const extensionDir = resolve(here, "../duckdb-extensions");
+const haveExtensions = existsSync(join(extensionDir, `v${DUCKDB_VERSION}`, duckPlatform(), "delta.duckdb_extension"));
+
+test("parses Delta Lake connections: always read-only, secrets kept out of the options", () => {
+  const s3 = parseConnection({
+    kind: "delta",
+    name: "",
+    password: "s3cret",
+    readOnly: false,
+    delta: { storage: "s3", location: "s3://bucket/lake/", auth: "keys", keyId: "AKIA", endpoint: "http://minio:9000/", urlStyle: "path", useSsl: false, accountName: "ignored" },
+  });
+  assert.equal(s3.kind, "delta");
+  assert.equal(s3.readOnly, true);
+  assert.equal(s3.name, "lake");
+  assert.deepEqual(s3.delta, {
+    storage: "s3",
+    location: "s3://bucket/lake/",
+    discover: true,
+    depth: 2,
+    auth: "keys",
+    region: undefined,
+    endpoint: "minio:9000",
+    urlStyle: "path",
+    useSsl: false,
+    keyId: "AKIA",
+  });
+  assert.throws(() => parseConnection({ kind: "delta", name: "x", delta: { storage: "s3", location: "/tmp/lake" } }), /s3:\/\/bucket/);
+  assert.throws(() => parseConnection({ kind: "delta", name: "x", delta: { storage: "local", location: "s3://x/y" } }), /folder path/);
+  assert.throws(() => parseConnection({ kind: "delta", name: "x", delta: { storage: "ftp", location: "x" } }), /stored/);
+  assert.throws(() => parseConnection({ kind: "delta", name: "x", delta: { storage: "local", location: "/l", depth: 9 } }), /depth/);
+  assert.throws(() => parseConnection({ kind: "delta", name: "x", delta: { storage: "local", location: "/l", discover: false } }), /list at least one/);
+  const az = parseConnection({ kind: "delta", name: "a", delta: { storage: "azure", location: "abfss://c@acct.dfs.core.windows.net/x", auth: "servicePrincipal", accountName: "acct", tenantId: "t", clientId: "c" } });
+  assert.deepEqual(az.delta, { storage: "azure", location: "abfss://c@acct.dfs.core.windows.net/x", discover: true, depth: 2, auth: "servicePrincipal", accountName: "acct", tenantId: "t", clientId: "c" });
+});
+
+test("builds scoped DuckDB secrets and escapes their values", () => {
+  const sql = secretStatement({ storage: "s3", location: "s3://b/l", auth: "keys", keyId: "k", endpoint: "h:9000", urlStyle: "path", useSsl: false }, "s3://b/l", "it's");
+  assert.equal(sql, "CREATE SECRET dbober_lake (TYPE s3, PROVIDER 'config', KEY_ID 'k', SECRET 'it''s', REGION 'us-east-1', ENDPOINT 'h:9000', URL_STYLE 'path', USE_SSL false, SCOPE 's3://b/l/')");
+  assert.match(secretStatement({ storage: "azure", location: "az://c/x", auth: "accountKey", accountName: "a" }, "az://c/x", "KEY")!, /CONNECTION_STRING 'DefaultEndpointsProtocol=https;AccountName=a;AccountKey=KEY;/);
+  assert.equal(secretStatement({ storage: "local", location: "/x", auth: "none" }, "/x", undefined), null);
+  assert.throws(() => secretStatement({ storage: "gcs", location: "gs://b", auth: "hmac" }, "gs://b", undefined), /HMAC/);
+});
+
+describe("Delta Lake on the demo lake", { skip: haveExtensions ? false : "DuckDB extensions not fetched" }, () => {
+  let store: Store;
+  let engines: SqlEngines;
+  let id: string;
+
+  before(() => {
+    const dir = mkdtempSync(join(tmpdir(), "dbober-delta-"));
+    store = new Store(dir, SecretBox.fromSecret("k"));
+    engines = new SqlEngines(store, new DeltaService(store, { extensionDir, dataDir: dir, localRoots: [], memoryLimit: "512MB", threads: 2 }));
+    id = store.createConnection(parseConnection({ kind: "delta", name: "shop", delta: { storage: "local", location: lakeDir } })).id;
+  });
+
+  after(async () => {
+    await engines.closeAll();
+    store.close();
+  });
+
+  test("finds the tables and describes them from the transaction log", async () => {
+    assert.deepEqual(await engines.databases(id), ["main"]);
+    assert.deepEqual(
+      (await engines.tables(id, "main")).map((t) => t.name),
+      ["customers", "orders", "products"],
+    );
+    const orders = await engines.table(id, "main", "orders");
+    assert.equal(orders.engine, "Delta");
+    assert.equal(orders.rows, 487);
+    assert.equal(orders.delta?.version, 3);
+    assert.deepEqual(orders.delta?.partitionColumns, ["order_month"]);
+    assert.equal(orders.delta?.description, "Shop orders");
+    assert.equal(orders.columns.find((c) => c.name === "order_month")?.extra, "partition column");
+    assert.match(orders.ddl, /USING DELTA\nPARTITIONED BY \("order_month"\)/);
+    const products = await engines.table(id, "main", "products");
+    assert.ok(products.columns.some((c) => c.name === "in_stock"), "schema change from version 1");
+  });
+
+  test("pages, filters and sorts rows, and travels back in time", async () => {
+    const page = await engines.rows(id, "main", "orders", { limit: 5, orderBy: "order_id", orderDir: "asc" });
+    assert.equal(page.rows.length, 5);
+    assert.equal(page.total, 487);
+    assert.equal(page.fields[0]!.name, "order_id");
+    assert.equal(typeof page.rows[0]![0], "number");
+    const filtered = await engines.rows(id, "main", "orders", { filters: [{ column: "status", op: "=", value: "cancelled" }] });
+    const cancelled = filtered.total!;
+    assert.ok(cancelled > 0);
+    const old = await engines.rows(id, "main", "orders", { asOf: { version: 1 }, filters: [{ column: "status", op: "=", value: "cancelled" }] });
+    assert.ok(old.total! > cancelled, "version 3 deleted early cancelled orders");
+    const numeric = await engines.rows(id, "main", "orders", { filters: [{ column: "order_id", op: "<=", value: "10" }] });
+    assert.ok(numeric.total! <= 10);
+    const like = await engines.rows(id, "main", "customers", { filters: [{ column: "email", op: "like", value: "cz.%" }] });
+    assert.ok(like.total! > 0);
+    await assert.rejects(engines.rows(id, "main", "orders", { orderBy: "nope" }), /Unknown column/);
+  });
+
+  test("lists the commits of a table", async () => {
+    const h = await engines.delta.history(id, "main", "orders");
+    assert.deepEqual(
+      h.commits.map((c) => [c.version, c.operation]),
+      [
+        [3, "DELETE"],
+        [2, "UPDATE"],
+        [1, "WRITE"],
+        [0, "WRITE"],
+      ],
+    );
+    assert.ok(h.commits[0]!.timestamp);
+    assert.equal(h.more, false);
+    const older = await engines.delta.history(id, "main", "orders", { limit: 2, before: 2 });
+    assert.deepEqual(older.commits.map((c) => c.version), [1, 0]);
+  });
+
+  test("runs SELECT with joins, but nothing that writes or leaves the lake", async () => {
+    const r = await engines.run(id, "SELECT c.country, count(*) AS n FROM orders o JOIN customers c USING (customer_id) GROUP BY ALL ORDER BY n DESC; SELECT 1 AS one", { maxRows: 100 });
+    assert.equal(r.results.length, 2);
+    assert.deepEqual(r.results[0]!.fields!.map((f) => f.name), ["country", "n"]);
+    const limited = await engines.run(id, "SELECT * FROM orders", { maxRows: 10 });
+    assert.equal(limited.results[0]!.rows!.length, 10);
+    assert.equal(limited.results[0]!.truncated, true);
+    const travel = await engines.run(id, `SELECT count(*) AS n FROM delta_scan('${lakeDir}/orders', version => 0)`, { maxRows: 10 });
+    assert.equal(travel.results[0]!.rows![0]![0], 300);
+    for (const sql of [
+      "CREATE TABLE t (a INT)",
+      "INSERT INTO orders VALUES (1)",
+      `COPY (SELECT 1) TO '${lakeDir}/x.csv'`,
+      `ATTACH '${lakeDir}/orders' AS o (TYPE delta)`,
+      "SET enable_external_access = true",
+      "INSTALL spatial",
+      `SELECT write_blob('${lakeDir}/x.bin', 'x'::BLOB)`,
+    ]) {
+      await assert.rejects(engines.run(id, sql, { maxRows: 10 }), /read-only/, sql);
+    }
+    await assert.rejects(engines.run(id, "SELECT * FROM read_text('/etc/passwd')", { maxRows: 10 }), /only read inside its own location/);
+    await assert.rejects(engines.run(id, "SELECT * FROM read_csv('http://169.254.169.254/latest')", { maxRows: 10 }), /only read inside its own location/);
+    assert.equal(existsSync(join(lakeDir, "x.csv")), false);
+    await assert.rejects(engines.rowChangesSql(id, "main", "orders", []), /read-only/);
+  });
+
+  test("relations list the tables without foreign keys", async () => {
+    const rel = await engines.relations(id, "main");
+    assert.equal(rel.tables.length, 3);
+    assert.deepEqual(rel.foreignKeys, []);
+  });
+
+  test("tests settings and refuses DBober's own data folder", async () => {
+    const result = await engines.test(parseConnection({ kind: "delta", name: "t", delta: { storage: "local", location: lakeDir } }));
+    assert.match(result.summary, /Found 3 Delta tables/);
+    const dir = mkdtempSync(join(tmpdir(), "dbober-delta-data-"));
+    const guarded = new DeltaService(store, { extensionDir, dataDir: dir, localRoots: [], memoryLimit: "512MB", threads: 1 });
+    await assert.rejects(guarded.test(parseConnection({ kind: "delta", name: "t", delta: { storage: "local", location: tmpdir() } })), /own data folder/);
+    const fenced = new DeltaService(store, { extensionDir, dataDir: dir, localRoots: ["/lake"], memoryLimit: "512MB", threads: 1 });
+    await assert.rejects(fenced.test(parseConnection({ kind: "delta", name: "t", delta: { storage: "local", location: lakeDir } })), /must be inside \/lake/);
+    const off = new DeltaService(store, { extensionDir, dataDir: dir, localRoots: "off", memoryLimit: "512MB", threads: 1 });
+    await assert.rejects(off.test(parseConnection({ kind: "delta", name: "t", delta: { storage: "local", location: lakeDir } })), /turned off/);
+  });
+
+  test("lists tables by hand and in schemas", async () => {
+    const conn = store.createConnection(
+      parseConnection({
+        kind: "delta",
+        name: "manual",
+        delta: { storage: "local", location: lakeDir, discover: false, tables: [{ name: "o", path: "orders", schema: "sales" }, { name: "p", path: `${lakeDir}/products` }] },
+      }),
+    );
+    assert.deepEqual(await engines.databases(conn.id), ["main", "sales"]);
+    const r = await engines.run(conn.id, "SELECT count(*) FROM sales.o", { maxRows: 1 });
+    assert.equal(r.results[0]!.rows![0]![0], 487);
+    assert.deepEqual((await engines.tables(conn.id, "main")).map((t) => t.name), ["p"]);
+  });
+
+  const azurite = process.env.DBOBER_TEST_AZURITE;
+  test("reads the lake from Azure Blob Storage (Azurite)", { skip: azurite ? false : "DBOBER_TEST_AZURITE not set" }, async () => {
+    const { BlobServiceClient } = await import("@azure/storage-blob");
+    const { azuriteConnectionString } = await import("../src/azure.ts");
+    const cs = azuriteConnectionString(azurite!);
+    const container = BlobServiceClient.fromConnectionString(cs).getContainerClient("deltatest");
+    await container.createIfNotExists();
+    const walk = (d: string): string[] => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : [join(d, f)]));
+    for (const file of walk(lakeDir)) await container.getBlockBlobClient(`shop/${relative(lakeDir, file).replaceAll("\\", "/")}`).uploadData(readFileSync(file));
+    const conn = store.createConnection(
+      parseConnection({ kind: "delta", name: "az", password: cs, delta: { storage: "azure", location: "az://deltatest/shop", auth: "connectionString" } }),
+    );
+    assert.deepEqual((await engines.tables(conn.id, "main")).map((t) => t.name), ["customers", "orders", "products"]);
+    const r = await engines.run(conn.id, "SELECT count(*) FROM orders", { maxRows: 1 });
+    assert.equal(r.results[0]!.rows![0]![0], 487);
+    assert.equal((await engines.delta.history(conn.id, "main", "orders")).commits.length, 4);
+  });
+});

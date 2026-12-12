@@ -209,6 +209,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
         <span v-if="activeConnection.kind === 'azure-storage'" class="faint mono">
           <Icon name="cloud" :size="12" class="inline-icon" /> {{ activeConnection.azure?.accountName ?? "Azure Storage" }}
         </span>
+        <span v-else-if="activeConnection.kind === 'delta'" class="faint mono topbar__lake" :title="activeConnection.delta?.location">
+          <Icon name="layers" :size="12" class="inline-icon" /> {{ activeConnection.delta?.location ?? "Delta Lake" }}
+        </span>
         <span v-else class="faint mono">{{ activeConnection.user }}@{{ activeConnection.host }}:{{ activeConnection.port }}</span>
         <span v-if="activeConnection.readOnly" class="badge badge--warning"><Icon name="lock" :size="11" />&nbsp;read-only</span>
         <span v-if="activeConnection.color === 'red'" class="badge badge--danger">production</span>
@@ -398,6 +401,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
   min-width: 0;
   font-size: var(--text-sm);
   white-space: nowrap;
+}
+.topbar__lake {
+  max-width: 40ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .inline-icon {
   display: inline-block;

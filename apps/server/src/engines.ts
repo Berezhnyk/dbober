@@ -1,0 +1,81 @@
+import type { DeltaService } from "./delta.ts";
+import { DbError, MySqlService, type QueryOptions } from "./mysql.ts";
+import type { Store } from "./store.ts";
+import type { ColumnInfo, ConnectionInput, ConnectionTestResult, QueryResult, Relations, RowChange, RowsPage, RowsQuery, TableDetails, TableSummary } from "./types.ts";
+
+/**
+ * The SQL connections: MySQL, and Delta Lake through DuckDB. Everything that browses or queries
+ * tables (the API, the assistants, projects and reports) talks to this, and each call goes to
+ * the engine of the connection's kind. Delta Lake connections are read-only.
+ */
+export class SqlEngines extends MySqlService {
+  readonly delta: DeltaService;
+
+  constructor(store: Store, delta: DeltaService) {
+    super(store);
+    this.delta = delta;
+  }
+
+  private isDelta(id: string) {
+    return this.delta.isDelta(id);
+  }
+
+  override async forget(id: string) {
+    await Promise.all([super.forget(id), this.delta.forget(id)]);
+  }
+
+  override async closeAll() {
+    await Promise.all([super.closeAll(), this.delta.closeAll()]);
+  }
+
+  override test(input: ConnectionInput, savedId?: string): Promise<ConnectionTestResult> {
+    return input.kind === "delta" ? this.delta.test(input, savedId) : super.test(input, savedId);
+  }
+
+  override databases(id: string, includeSystem = false): Promise<string[]> {
+    return this.isDelta(id) ? this.delta.databases(id) : super.databases(id, includeSystem);
+  }
+
+  override tables(id: string, schema: string): Promise<TableSummary[]> {
+    return this.isDelta(id) ? this.delta.tables(id, schema) : super.tables(id, schema);
+  }
+
+  override columns(id: string, schema: string, table: string): Promise<ColumnInfo[]> {
+    return this.isDelta(id) ? this.delta.columns(id, schema, table) : super.columns(id, schema, table);
+  }
+
+  override table(id: string, schema: string, table: string): Promise<TableDetails> {
+    return this.isDelta(id) ? this.delta.table(id, schema, table) : super.table(id, schema, table);
+  }
+
+  override relations(id: string, schema: string): Promise<Relations> {
+    return this.isDelta(id) ? this.delta.relations(id, schema) : super.relations(id, schema);
+  }
+
+  /** On Delta Lake `database` is ignored: tables are always `schema.table` (or just `table` in main). */
+  override run(id: string, script: string, options: QueryOptions): Promise<QueryResult> {
+    return this.isDelta(id) ? this.delta.run(id, script, options) : super.run(id, script, options);
+  }
+
+  override async cancel(runId: string): Promise<boolean> {
+    return this.delta.cancel(runId) || super.cancel(runId);
+  }
+
+  override rows(id: string, schema: string, table: string, q: RowsQuery): Promise<RowsPage> {
+    return this.isDelta(id) ? this.delta.rows(id, schema, table, q) : super.rows(id, schema, table, q);
+  }
+
+  override async rowChangesSql(id: string, schema: string, table: string, changes: RowChange[]): Promise<string[]> {
+    if (this.isDelta(id)) throw readOnly();
+    return super.rowChangesSql(id, schema, table, changes);
+  }
+
+  override async executeInTransaction(id: string, schema: string | null, statements: string[]) {
+    if (this.isDelta(id)) throw readOnly();
+    return super.executeInTransaction(id, schema, statements);
+  }
+}
+
+function readOnly() {
+  return new DbError("Delta Lake connections are read-only.", { code: "read_only", status: 403 });
+}

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, shallowRef, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import { api, type TableDetails } from "../lib/api.ts";
-import { askAi, errorText, openQueryTab, schemaVersion, toast, type Tab } from "../lib/state.ts";
+import { askAi, connectionById, errorText, openQueryTab, schemaVersion, toast, type Tab } from "../lib/state.ts";
+import DeltaHistoryView from "./DeltaHistory.vue";
 import Icon from "./Icon.vue";
 import TableData from "./TableData.vue";
 import TableStructure from "./TableStructure.vue";
@@ -21,11 +22,21 @@ async function load() {
 }
 watch(() => [props.tab.connectionId, props.tab.database, props.tab.table, schemaVersion.value], load, { immediate: true });
 
-const VIEWS = [
-  { id: "data", label: "Data", icon: "table" },
-  { id: "structure", label: "Structure", icon: "columns" },
-  { id: "ddl", label: "DDL", icon: "code" },
-] as const;
+const isDelta = computed(() => connectionById(props.tab.connectionId)?.kind === "delta");
+
+const VIEWS = computed(() => [
+  { id: "data", label: "Data", icon: "table" } as const,
+  { id: "structure", label: "Structure", icon: "columns" } as const,
+  ...(isDelta.value ? [{ id: "history", label: "History", icon: "history" } as const] : []),
+  { id: "ddl", label: "DDL", icon: "code" } as const,
+]);
+
+/** The table as it is written in a new query: DuckDB SQL for Delta Lake, MySQL otherwise. */
+const tableRef = computed(() => {
+  const q = (n: string) => `"${n.replaceAll('"', '""')}"`;
+  if (!isDelta.value) return `\`${props.tab.table}\``;
+  return props.tab.database === "main" ? q(props.tab.table!) : `${q(props.tab.database!)}.${q(props.tab.table!)}`;
+});
 
 async function copyDdl() {
   await navigator.clipboard?.writeText(details.value?.ddl ?? "");
@@ -33,6 +44,10 @@ async function copyDdl() {
 }
 
 function ask() {
+  if (isDelta.value) {
+    askAi(`Tell me about the Delta table ${props.tab.database}.${props.tab.table}: what it holds, how it is partitioned, and what its recent history shows.`);
+    return;
+  }
   askAi(`Tell me about the table \`${props.tab.database}\`.\`${props.tab.table}\`: what it holds, how it relates to other tables, and anything that looks off in its structure or indexes.`);
 }
 </script>
@@ -53,7 +68,7 @@ function ask() {
       </button>
       <span class="views__path faint mono">{{ tab.database }}.{{ tab.table }}</span>
       <span class="toolbar__spacer" />
-      <button class="btn btn--ghost btn--sm" type="button" @click="openQueryTab(tab.connectionId, tab.database, `SELECT *\nFROM \`${tab.table}\`\nLIMIT 100;`, tab.table)">
+      <button class="btn btn--ghost btn--sm" type="button" @click="openQueryTab(tab.connectionId, tab.database, `SELECT *\nFROM ${tableRef}\nLIMIT 100;`, tab.table)">
         <Icon name="code" :size="14" /> New query
       </button>
       <button class="btn btn--ghost btn--sm" type="button" @click="ask"><Icon name="sparkles" :size="14" /> Ask AI</button>
@@ -61,6 +76,7 @@ function ask() {
     <div class="table-tab__body">
       <TableData v-if="(tab.view ?? 'data') === 'data'" :tab="tab" />
       <TableStructure v-else-if="tab.view === 'structure'" :tab="tab" :details="details" :error="error" @reload="load" />
+      <DeltaHistoryView v-else-if="tab.view === 'history'" :tab="tab" :details="details" />
       <div v-else class="ddl">
         <div class="toolbar">
           <span class="toolbar__spacer" />

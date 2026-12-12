@@ -30,6 +30,32 @@ const preview = ref<{ statements: string[]; changes: RowChange[] } | null>(null)
 
 const connection = computed(() => connectionById(props.tab.connectionId));
 const readOnly = computed(() => Boolean(connection.value?.readOnly));
+const isDelta = computed(() => connection.value?.kind === "delta");
+/** Delta time travel: the version or time typed in the toolbar. */
+const asOfInput = ref(props.tab.asOf?.version != null ? String(props.tab.asOf.version) : (props.tab.asOf?.timestamp ?? ""));
+const asOfLabel = computed(() => {
+  const a = props.tab.asOf;
+  if (!a) return "";
+  return a.version != null ? `version ${a.version}` : new Date(a.timestamp!).toLocaleString();
+});
+
+function travel() {
+  const v = asOfInput.value.trim();
+  if (!v) {
+    props.tab.asOf = undefined;
+  } else if (/^\d+$/.test(v)) {
+    props.tab.asOf = { version: Number(v) };
+  } else {
+    const d = new Date(v);
+    if (Number.isNaN(d.getTime())) return toast("Enter a version number, or a date and time such as 2026-03-01 12:00.", "danger");
+    props.tab.asOf = { timestamp: d.toISOString() };
+  }
+}
+
+function backToLatest() {
+  asOfInput.value = "";
+  props.tab.asOf = undefined;
+}
 const rows = computed(() => [...(page.value?.rows ?? []), ...newRows.value]);
 const loadedCount = computed(() => page.value?.rows.length ?? 0);
 const dirty = computed(() => Object.keys(edits).length > 0 || newRows.value.length > 0 || deleted.size > 0);
@@ -45,6 +71,7 @@ async function load() {
       orderBy: sort.value?.column,
       orderDir: sort.value?.dir,
       filters: appliedFilters.value.filter((f) => f.column),
+      asOf: props.tab.asOf,
     });
     discard();
   } catch (e) {
@@ -54,6 +81,14 @@ async function load() {
   }
 }
 watch(() => [props.tab.connectionId, props.tab.database, props.tab.table], load, { immediate: true });
+watch(
+  () => JSON.stringify(props.tab.asOf ?? null),
+  () => {
+    offset.value = 0;
+    asOfInput.value = props.tab.asOf?.version != null ? String(props.tab.asOf.version) : (props.tab.asOf?.timestamp ?? "");
+    void load();
+  },
+);
 
 function guard(): boolean {
   return !dirty.value || confirm("Discard your unsaved changes?");
@@ -195,6 +230,24 @@ const pageEnd = computed(() => offset.value + loadedCount.value);
           <Icon name="trash" :size="14" /> Delete{{ selected.length ? ` (${selected.length})` : "" }}
         </button>
       </template>
+      <template v-else-if="isDelta">
+        <form class="asof" @submit.prevent="travel">
+          <label for="asof-input" class="small muted">As of</label>
+          <input
+            id="asof-input"
+            v-model="asOfInput"
+            class="input input--sm mono"
+            placeholder="latest"
+            title="A version number, or a date and time (2026-03-01 12:00)"
+            spellcheck="false"
+          />
+          <button class="btn btn--sm" type="submit">Go</button>
+        </form>
+        <span v-if="tab.asOf" class="badge badge--accent">
+          <Icon name="history" :size="12" />&nbsp;Showing {{ asOfLabel }}
+        </span>
+        <button v-if="tab.asOf" class="btn btn--ghost btn--sm" type="button" @click="backToLatest">Back to latest</button>
+      </template>
       <span v-else class="badge badge--warning"><Icon name="lock" :size="12" />&nbsp;Read-only</span>
       <template v-if="dirty">
         <span class="toolbar__sep" />
@@ -286,6 +339,14 @@ const pageEnd = computed(() => offset.value + loadedCount.value);
   flex-direction: column;
   height: 100%;
   min-height: 0;
+}
+.asof {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.asof .input {
+  width: 150px;
 }
 .pending {
   color: var(--color-warning);

@@ -19,7 +19,7 @@
     "createUpdaterArtifacts": true,
     "category": "DeveloperTool",
     "shortDescription": "A lightweight database client with an AI assistant",
-    "longDescription": "DBober is a lightweight client for MySQL and Azure Storage, with projects, semantic models, reports and an AI assistant built in.",
+    "longDescription": "DBober is a lightweight client for MySQL, Azure Storage and Delta Lake, with projects, semantic models, reports and an AI assistant built in.",
     "copyright": "Copyright © Ivan Berezhnyk",
     "homepage": "https://dbober.app",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
@@ -27,6 +27,7 @@
     "resources": {
       "resources/server/main.mjs": "server/main.mjs",
       "resources/server/main.mjs.LEGAL.txt": "server/main.mjs.LEGAL.txt",
+      "resources/server/node_modules/": "server/node_modules/",
       "resources/web/": "web/"
     },
     "macOS": {

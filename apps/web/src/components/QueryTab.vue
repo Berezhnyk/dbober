@@ -34,6 +34,7 @@ const current = computed(() => results.value[resultIndex.value]);
 onMounted(() => {
   void loadDatabases(props.tab.connectionId);
   if (!props.tab.database && connection.value?.database) props.tab.database = connection.value.database;
+  if (!props.tab.database && connection.value?.kind === "delta") props.tab.database = "main";
 });
 
 watch(
@@ -81,7 +82,7 @@ async function cancel() {
   if (!running.value) return;
   try {
     await api.cancel(props.tab.connectionId, running.value);
-    toast("Asked MySQL to stop the query.");
+    toast(connection.value?.kind === "delta" ? "Stopping the query." : "Asked MySQL to stop the query.");
   } catch (e) {
     toast(errorText(e), "danger");
   }
@@ -140,7 +141,7 @@ function exportResult(kind: "csv" | "json") {
 
 function fixWithAi() {
   if (!error.value) return;
-  askAi(`This query failed on ${connection.value?.name ?? "the connection"}${props.tab.database ? `, database ${props.tab.database}` : ""}:\n\n\`\`\`sql\n${error.value.sql}\n\`\`\`\n\nMySQL said: ${error.value.message}\n\nWhy, and what is the corrected query?`);
+  askAi(`This query failed on ${connection.value?.name ?? "the connection"}${props.tab.database ? `, database ${props.tab.database}` : ""}:\n\n\`\`\`sql\n${error.value.sql}\n\`\`\`\n\n${connection.value?.kind === "delta" ? "DuckDB (Delta Lake)" : "MySQL"} said: ${error.value.message}\n\nWhy, and what is the corrected query?`);
 }
 
 function explainWithAi() {
@@ -198,7 +199,7 @@ defineExpose({ runCurrent, runAll });
     <div class="query__main">
       <div class="query__panes">
         <div class="query__editor" :style="{ height: `${split}%` }">
-          <SqlEditor ref="editor" v-model="tab.sql!" :schema="schema" @run="(sql, mode) => run(mode === 'all' ? tab.sql ?? '' : sql)" />
+          <SqlEditor ref="editor" v-model="tab.sql!" :schema="schema" :dialect="connection?.kind === 'delta' ? 'duckdb' : 'mysql'" @run="(sql, mode) => run(mode === 'all' ? tab.sql ?? '' : sql)" />
         </div>
         <div class="query__divider" role="separator" aria-orientation="horizontal" @pointerdown="startSplit" />
         <div class="query__results">

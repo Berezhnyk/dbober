@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
 
 const env = process.env;
 
@@ -36,11 +37,32 @@ export const config = {
   queryTimeoutMs: Number(env.DBOBER_QUERY_TIMEOUT_MS ?? 60_000),
   /** Azure Table entities one report widget or insights query may scan before it stops and marks the result partial. */
   azureScanLimit: Number(env.DBOBER_AZURE_SCAN_LIMIT ?? 50_000),
+  /** DuckDB extensions for Delta Lake (v<version>/<platform>/*.duckdb_extension). */
+  // The desktop app keeps them in its data folder (downloaded on first use), outside its signed bundle.
+  duckdbExtensions: resolve(
+    env.DBOBER_DUCKDB_EXTENSIONS ?? (desktop ? join(resolve(env.DBOBER_DATA_DIR ?? "./data"), "duckdb-extensions") : fileURLToPath(new URL("../duckdb-extensions", import.meta.url))),
+  ),
+  /** Download missing DuckDB extensions from pypi.org on first use. Default: on in the desktop app. */
+  duckdbDownload: env.DBOBER_DUCKDB_DOWNLOAD ? env.DBOBER_DUCKDB_DOWNLOAD === "1" : desktop,
+  /**
+   * Folders local Delta lakes may be in, comma-separated; "off" refuses local lakes. Unset: anywhere
+   * but DBober's data folder (in Docker: only under /lake).
+   */
+  deltaLocalRoots: parseRoots(env.DBOBER_DELTA_LOCAL_ROOTS, env.DBOBER_IN_DOCKER === "1" || existsSync("/.dockerenv") ? ["/lake"] : []),
+  /** Memory one Delta Lake's DuckDB may use, e.g. "1GB". */
+  duckdbMemoryLimit: env.DBOBER_DUCKDB_MEMORY_LIMIT || "1GB",
+  duckdbThreads: Number(env.DBOBER_DUCKDB_THREADS ?? 4),
   /** Built web UI. */
   webDist: resolve(env.DBOBER_WEB_DIST ?? new URL("../../web/dist", import.meta.url).pathname),
   lmStudioUrl: env.LMSTUDIO_URL || undefined,
   ollamaUrl: env.OLLAMA_URL || undefined,
   defaultModel: env.DBOBER_MODEL || undefined,
 };
+
+function parseRoots(value: string | undefined, fallback: string[]): string[] | "off" {
+  if (value === undefined) return fallback;
+  if (value.trim().toLowerCase() === "off") return "off";
+  return value.split(",").map((r) => r.trim()).filter(Boolean);
+}
 
 mkdirSync(config.dataDir, { recursive: true });

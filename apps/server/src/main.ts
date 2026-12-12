@@ -12,7 +12,8 @@ import { AzureStorageService } from "./azure.ts";
 import { PasswordAuth } from "./auth.ts";
 import { config } from "./config.ts";
 import { SecretBox } from "./crypto.ts";
-import { MySqlService } from "./mysql.ts";
+import { DeltaService } from "./delta.ts";
+import { SqlEngines } from "./engines.ts";
 import { KnowledgeService } from "./knowledge.ts";
 import { ProjectService } from "./projects.ts";
 import { createBackupApi } from "./backup.ts";
@@ -23,10 +24,19 @@ import { CONTENT_SECURITY_POLICY, LoginLimiter, requestGuard } from "./security.
 import { Store } from "./store.ts";
 import type { AppInfo } from "./types.ts";
 
-const VERSION = "0.3.0";
+const VERSION = "0.4.0";
 
 const store = new Store(config.dataDir, SecretBox.fromDataDir(config.dataDir, config.secret));
-const db = new MySqlService(store);
+const delta = new DeltaService(store, {
+  extensionDir: config.duckdbExtensions,
+  download: config.duckdbDownload,
+  dataDir: config.dataDir,
+  localRoots: config.deltaLocalRoots,
+  memoryLimit: config.duckdbMemoryLimit,
+  threads: config.duckdbThreads,
+  inDocker: config.inDocker,
+});
+const db = new SqlEngines(store, delta);
 const azure = new AzureStorageService(store);
 db.inDocker = config.inDocker;
 const auth = new PasswordAuth({

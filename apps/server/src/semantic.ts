@@ -439,9 +439,9 @@ export function draftModel(projectName: string, sources: { connection: ProjectCo
 function columnKind(type: string): "number" | "time" | "string" | "boolean" | "other" {
   const t = type.toLowerCase();
   if (/^tinyint\(1\)/.test(t) || t.startsWith("bool")) return "boolean";
-  if (/^(tinyint|smallint|mediumint|int|bigint|decimal|numeric|float|double|real)/.test(t)) return "number";
+  if (/^(tinyint|smallint|mediumint|int|bigint|hugeint|ubigint|uinteger|usmallint|utinyint|uhugeint|decimal|numeric|float|double|real)/.test(t)) return "number";
   if (/^(date|datetime|timestamp|time|year)/.test(t)) return "time";
-  if (/^(char|varchar|enum|set|tinytext|text)/.test(t)) return "string";
+  if (/^(char|varchar|enum|set|tinytext|text|string|uuid)/.test(t)) return "string";
   return "other";
 }
 
