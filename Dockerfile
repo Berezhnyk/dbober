@@ -10,6 +10,9 @@ COPY apps apps
 RUN pnpm --filter web build \
  && pnpm --filter server deploy --legacy --prod /out/server \
  && cp -r apps/web/dist /out/web
+# DuckDB's delta, httpfs and azure extensions for Delta Lake connections, for this image's platform
+# (checksums verified), so nothing is downloaded at run time.
+RUN node apps/server/scripts/fetch-duckdb-extensions.ts --dir /out/server/duckdb-extensions
 
 FROM node:22-slim
 ENV NODE_ENV=production \
@@ -20,9 +23,12 @@ ENV NODE_ENV=production \
 WORKDIR /app/server
 COPY --from=build /out/server /app/server
 COPY --from=build /out/web /app/web
-# Sample project files for the compose demo (scripts/seed-demo-project.ts).
+# Sample project files for the compose demo (scripts/seed-demo-project.ts), and a small Delta lake.
 COPY demo/projects /app/demo/projects
-RUN mkdir -p /data && chown node:node /data
+COPY demo/delta/shop /app/demo/delta/shop
+# Local Delta lakes are read from folders mounted under /lake (and the demo lake).
+ENV DBOBER_DELTA_LOCAL_ROOTS=/lake,/app/demo/delta
+RUN mkdir -p /data /lake && chown node:node /data
 USER node
 VOLUME /data
 EXPOSE 8080

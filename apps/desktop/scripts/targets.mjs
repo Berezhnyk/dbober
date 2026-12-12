@@ -17,3 +17,10 @@ export function nodeDist(target, version) {
   const exe = t.platform.startsWith("win-");
   return { folder, archive: `${folder}.${t.kind}`, binary: exe ? "node.exe" : "bin/node", exe };
 }
+
+/** The @duckdb/node-bindings-<platform> package for a target triple (Node's process.platform-arch). */
+export function duckdbBindingPlatform(target) {
+  const t = TARGETS[target];
+  if (!t) throw new Error(`No DuckDB binding for target ${target}.`);
+  return t.platform.replace(/^win-/, "win32-");
+}

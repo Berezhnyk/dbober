@@ -1,12 +1,13 @@
 # DBober
 
-A lightweight web client for MySQL and Azure Storage, with an AI assistant built in.
+A lightweight web client for MySQL, Azure Storage and Delta Lake, with an AI assistant built in.
 
 - **Connections**: save as many MySQL servers and Azure Storage accounts as you like. Passwords are encrypted on the server (AES-256-GCM) and never sent back to the browser or the assistant. Colour-tag them, and mark production as read-only.
 - **Browse and edit**: a schema tree, a fast data grid with filters, sorting and paging, inline editing, and structure editing (columns, indexes, foreign keys, create/rename/drop) that always shows the SQL before it runs.
 - **Query**: a CodeMirror editor with MySQL highlighting and schema autocomplete, multiple result sets, cancel, history, saved queries, CSV/JSON export.
 - **Relations**: an ER diagram of each database from its foreign keys, with focus on one table and its neighbours.
 - **Azure Storage**: connect with a connection string, an account key, a SAS token or Microsoft Entra ID. Browse and edit **Tables** (OData filters, typed properties), **Blobs** (folders, preview, upload, download) and **Queues** (peek, send, dequeue, clear).
+- **Delta Lake** (read-only): point DBober at a folder or bucket of Delta tables (local, S3, MinIO, R2, Azure, Google Cloud Storage) and query them with SQL through an embedded DuckDB. Browse rows, see each table's commit history, and read any earlier version (time travel).
 - **Projects**: group connections into a project, describe what the data means in a versioned YAML **semantic model**, ask questions in project **conversations**, and keep the answers as **reports**: standalone pages of KPI labels, charts, tables and text that re-run their queries when opened.
 - **Assistant**: [klymbak](https://github.com/klymbak/klymbak) runs an agent with database tools. It reads your schema, writes and explains queries, fixes failing ones, and can change data, but every change waits for you to approve the exact SQL (which you can edit first). It never writes to read-only connections.
 
@@ -56,6 +57,33 @@ The demo profile also starts [Azurite](https://github.com/Azure/Azurite), the Az
 DBober also runs as a desktop app for macOS (Apple Silicon and Intel), Windows and Linux, with no Docker. Download it from [GitHub Releases](https://github.com/Berezhnyk/dbober/releases). It runs the same server on your computer, keeps its data in your user folder, reaches a MySQL on your machine as `localhost`, and updates itself when a new release is published. Add a model key for the assistant under **AI models** (the key button at the top right).
 
 How it is built and released: [apps/desktop/README.md](apps/desktop/README.md).
+
+## Delta Lake
+
+A **Delta Lake** connection reads [Delta tables](https://delta.io) through an embedded [DuckDB](https://duckdb.org) and its `delta` extension. It is read-only: DBober never writes to the lake.
+
+- **Location**: a folder that holds Delta tables (DBober finds every folder with a `_delta_log`, up to 3 levels deep), or one table, or a list you type as `name = path`. Tables one level down are in the `main` schema; deeper ones are grouped by their first folder (`sales/orders` becomes `sales.orders`).
+- **Storage and sign-in**:
+
+| Storage | Location | Sign in with |
+| --- | --- | --- |
+| Local folder | `/lake/shop` | nothing. In Docker, mount the lake under `/lake` (`-v /path/to/lake:/lake:ro`); other folders are refused unless listed in `DBOBER_DELTA_LOCAL_ROOTS`. |
+| Amazon S3, MinIO, Cloudflare R2 | `s3://bucket/path` | access key id and secret (with region, endpoint and path-style addressing for MinIO and R2), or anonymous for public buckets |
+| Azure Data Lake / Blob | `abfss://container@account.dfs.core.windows.net/path` or `az://container/path` | connection string (a SAS one works), account key, service principal, the default credential chain, or anonymous for public containers |
+| Google Cloud Storage | `gs://bucket/path` | HMAC key id and secret |
+
+- **Querying**: DuckDB SQL in the query tab (`SELECT`, `DESCRIBE`, `SUMMARIZE`, `PIVOT`, `EXPLAIN`). Each table is a view, so `SELECT * FROM orders` and `FROM sales.orders` work. Writes, `ATTACH`, `COPY`, `INSTALL` and reading files outside the lake are refused.
+- **History and time travel**: the **History** tab lists each commit (operation, who, when, rows added and removed). Open any version's data, a query for it, or a comparison with the version before. In a query, `delta_scan('<table path>', version => 3)` reads an earlier version.
+- **Projects and assistants**: Delta connections work in semantic models, reports and conversations like MySQL ones, in DuckDB SQL. The assistant also has a `delta_history` tool.
+
+The Docker image includes the DuckDB extensions and a demo lake: add a Delta Lake connection and press **Use the demo lake**. The desktop app downloads the extensions (about 45 MB) the first time you open a Delta connection.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `DBOBER_DELTA_LOCAL_ROOTS` | `/lake` in Docker, anywhere elsewhere | Folders local lakes may live in, comma-separated; `off` turns local lakes off. DBober's data folder is always refused. |
+| `DBOBER_DUCKDB_MEMORY_LIMIT` | `1GB` | Memory one lake may use. |
+| `DBOBER_DUCKDB_THREADS` | 4 | Threads one lake may use. |
+| `DBOBER_DUCKDB_DOWNLOAD` | `1` in the desktop app | `1` downloads missing DuckDB extensions from PyPI on first use. |
 
 ## Projects, semantic models and reports
 
@@ -281,6 +309,7 @@ pnpm dev        # API on :8080 (node --watch), UI on :5173 with a proxy to the A
 pnpm test       # unit tests; set DBOBER_TEST_MYSQL=root:dbober@127.0.0.1:3307 to also run the MySQL tests,
                 # and DBOBER_TEST_AZURITE=127.0.0.1 for the Azure Storage tests (start Azurite with
                 # `cd apps/server && npx azurite --inMemoryPersistence`, seed it with `node scripts/seed-azurite.ts`)
+                # The Delta Lake tests need the DuckDB extensions: `pnpm --filter server fetch-duckdb-extensions`
 node apps/server/scripts/seed-demo-project.ts   # add the sample project to a running DBober
                 # (DBOBER_URL, DEMO_MYSQL_HOST, DEMO_MYSQL_PORT, DEMO_MYSQL_ROOT_PASSWORD)
 pnpm typecheck
@@ -288,9 +317,10 @@ pnpm build      # the web UI into apps/web/dist, which the API serves
 ```
 
 ```
-apps/server   Node 22 + Hono API, mysql2, the Azure Storage SDKs, SQLite (node:sqlite) for DBober's own data, the klymbak agent
+apps/server   Node 22 + Hono API, mysql2, the Azure Storage SDKs, DuckDB (Delta Lake), SQLite (node:sqlite) for DBober's own data, the klymbak agent
 apps/web      Vue 3 + Vite UI: CodeMirror 6, Vue Flow + dagre, ECharts, @klymbak/vue
-demo/         the sample "shop" schema for the demo MySQL, and the sample project's model and report
+demo/         the sample "shop" schema for the demo MySQL, the sample project's model and report, and a
+              demo Delta lake (demo/delta, made by generate.py)
 docs/         the design system
 ```
 

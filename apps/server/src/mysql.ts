@@ -101,7 +101,7 @@ export class MySqlService {
     let pool = this.pools.get(id);
     if (!pool) {
       const conn = this.connection(id);
-      if (conn.kind !== "mysql") throw new DbError(`"${conn.name}" is an Azure Storage connection, not MySQL.`, { code: "wrong_kind" });
+      if (conn.kind !== "mysql") throw new DbError(`"${conn.name}" is ${conn.kind === "delta" ? "a Delta Lake" : "an Azure Storage"} connection, not MySQL.`, { code: "wrong_kind" });
       pool = mysql.createPool(this.options(conn, this.store.getPassword(id)));
       this.pools.set(id, pool);
     }

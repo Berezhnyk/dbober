@@ -1,6 +1,17 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
-import { api, type AzureAuth, type Connection, type ConnectionColor, type ConnectionInput, type ConnectionKind, type EntraMethod } from "../lib/api.ts";
+import {
+  api,
+  type AzureAuth,
+  type Connection,
+  type ConnectionColor,
+  type ConnectionInput,
+  type ConnectionKind,
+  type DeltaAuth,
+  type DeltaStorage,
+  type DeltaTableRef,
+  type EntraMethod,
+} from "../lib/api.ts";
 import { errorText, loadConnections, refreshSchema, state, toast } from "../lib/state.ts";
 import Icon from "./Icon.vue";
 import Modal from "./Modal.vue";
@@ -33,8 +44,41 @@ const form = reactive({
   endpointSuffix: c?.azure?.endpointSuffix ?? "",
   entraMethod: (c?.azure?.entraMethod ?? "default") as EntraMethod,
   tenantId: c?.azure?.tenantId ?? "",
-  clientId: c?.azure?.clientId ?? "",
+  clientId: c?.azure?.clientId ?? c?.delta?.clientId ?? "",
+  // Delta Lake
+  storage: (c?.delta?.storage ?? "local") as DeltaStorage,
+  location: c?.delta?.location ?? "",
+  discover: c?.delta?.discover ?? true,
+  depth: c?.delta?.depth ?? 2,
+  tables: tablesText(c?.delta?.tables ?? []),
+  deltaAuth: (c?.delta?.auth ?? "none") as DeltaAuth,
+  region: c?.delta?.region ?? "",
+  endpoint: c?.delta?.endpoint ?? "",
+  pathStyle: c?.delta?.urlStyle === "path",
+  useSsl: c?.delta?.useSsl ?? true,
+  keyId: c?.delta?.keyId ?? "",
+  lakeAccount: c?.delta?.accountName ?? "",
+  lakeTenant: c?.delta?.tenantId ?? "",
 });
+
+/** Hand-listed Delta tables as text: one "name = path" (or "schema.name = path") per line. */
+function tablesText(tables: DeltaTableRef[]): string {
+  return tables.map((t) => `${t.schema && t.schema !== "main" ? `${t.schema}.` : ""}${t.name} = ${t.path}`).join("\n");
+}
+
+function parseTables(text: string): DeltaTableRef[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const eq = line.indexOf("=");
+      const left = (eq < 0 ? line.split("/").filter(Boolean).at(-1) ?? line : line.slice(0, eq)).trim();
+      const path = (eq < 0 ? line : line.slice(eq + 1)).trim();
+      const dot = left.indexOf(".");
+      return dot > 0 ? { schema: left.slice(0, dot), name: left.slice(dot + 1), path } : { name: left, path };
+    });
+}
 
 // A new connection tagged as production starts with the assistant off, until the person chooses.
 const assistantTouched = ref(editing.value);
@@ -47,8 +91,73 @@ watch(
 
 const KINDS: { value: ConnectionKind; label: string; hint: string }[] = [
   { value: "mysql", label: "MySQL", hint: "MySQL or MariaDB server" },
+  { value: "delta", label: "Delta Lake", hint: "Delta tables on disk, S3, Azure or GCS" },
   { value: "azure-storage", label: "Azure Storage", hint: "Tables, Blobs and Queues" },
 ];
+
+const STORAGES: { value: DeltaStorage; label: string; placeholder: string; hint: string }[] = [
+  { value: "local", label: "Folder", placeholder: "/lake", hint: "" },
+  { value: "s3", label: "Amazon S3 or compatible", placeholder: "s3://bucket/path/to/lake", hint: "Also MinIO, Cloudflare R2 and other S3-compatible stores." },
+  {
+    value: "azure",
+    label: "Azure Data Lake / Blob Storage",
+    placeholder: "abfss://container@account.dfs.core.windows.net/lake",
+    hint: "abfss:// for Data Lake Storage Gen2, az://container/path for Blob Storage.",
+  },
+  { value: "gcs", label: "Google Cloud Storage", placeholder: "gs://bucket/path/to/lake", hint: "" },
+];
+
+const DELTA_AUTH: Record<DeltaStorage, { value: DeltaAuth; label: string }[]> = {
+  local: [{ value: "none", label: "No sign-in" }],
+  s3: [
+    { value: "keys", label: "Access key" },
+    { value: "anonymous", label: "Public bucket (no sign-in)" },
+  ],
+  azure: [
+    { value: "connectionString", label: "Connection string" },
+    { value: "accountKey", label: "Account name and key" },
+    { value: "servicePrincipal", label: "Service principal (client secret)" },
+    { value: "credentialChain", label: "Default credential chain" },
+    { value: "anonymous", label: "Public container (no sign-in)" },
+  ],
+  gcs: [{ value: "hmac", label: "HMAC key" }],
+};
+
+watch(
+  () => form.storage,
+  (storage) => {
+    if (!DELTA_AUTH[storage].some((a) => a.value === form.deltaAuth)) form.deltaAuth = DELTA_AUTH[storage][0]!.value;
+  },
+  { immediate: true },
+);
+
+const isDelta = computed(() => form.kind === "delta");
+const storageInfo = computed(() => STORAGES.find((s) => s.value === form.storage)!);
+
+/** The secret field for the chosen Delta sign-in, if it has one. */
+const lakeSecretLabel = computed(() => {
+  switch (form.deltaAuth) {
+    case "keys":
+      return "Secret access key";
+    case "hmac":
+      return "HMAC secret";
+    case "connectionString":
+      return "Connection string";
+    case "accountKey":
+      return "Account key";
+    case "servicePrincipal":
+      return "Client secret";
+    default:
+      return null;
+  }
+});
+
+function useDemoLake() {
+  form.storage = "local";
+  form.location = state.info?.inDocker ? "/app/demo/delta/shop" : "";
+  if (!form.name.trim()) form.name = "Shop lake (demo)";
+  if (form.color === "none") form.color = "green";
+}
 
 const AUTH: { value: AzureAuth; label: string }[] = [
   { value: "connectionString", label: "Connection string" },
@@ -112,6 +221,38 @@ const testResult = ref<{ ok: boolean; text: string } | null>(null);
 const showAdvanced = ref(Boolean(c?.ssl.enabled || c?.azure?.endpointSuffix));
 
 function input(): ConnectionInput {
+  if (isDelta.value) {
+    const keep = editing.value && form.keepPassword && !form.password;
+    const tables = parseTables(form.tables);
+    return {
+      kind: "delta",
+      name: form.name.trim() || form.location.trim().replace(/\/+$/, "").split(/[\\/]/).at(-1) || "Delta Lake",
+      host: "",
+      port: 0,
+      user: "",
+      password: lakeSecretLabel.value ? (keep ? undefined : form.password.trim()) : "",
+      color: form.color,
+      readOnly: true,
+      assistant: form.assistant,
+      ssl: { enabled: false },
+      delta: {
+        storage: form.storage,
+        location: form.location.trim(),
+        discover: form.discover,
+        depth: Number(form.depth),
+        tables: tables.length ? tables : undefined,
+        auth: form.deltaAuth,
+        region: form.storage === "s3" ? form.region.trim() || undefined : undefined,
+        endpoint: form.storage === "s3" ? form.endpoint.trim() || undefined : undefined,
+        urlStyle: form.storage === "s3" && form.pathStyle ? "path" : undefined,
+        useSsl: form.storage === "s3" && !form.useSsl ? false : undefined,
+        keyId: form.deltaAuth === "keys" || form.deltaAuth === "hmac" ? form.keyId.trim() || undefined : undefined,
+        accountName: form.storage === "azure" && form.deltaAuth !== "connectionString" ? form.lakeAccount.trim() || undefined : undefined,
+        tenantId: form.deltaAuth === "servicePrincipal" ? form.lakeTenant.trim() || undefined : undefined,
+        clientId: form.deltaAuth === "servicePrincipal" ? form.clientId.trim() || undefined : undefined,
+      },
+    };
+  }
   if (isAzure.value) {
     const keep = editing.value && form.keepPassword && !form.password;
     return {
@@ -189,13 +330,13 @@ async function save() {
 </script>
 
 <template>
-  <Modal :title="editing ? 'Edit connection' : 'New connection'" width="560px" @close="emit('close')">
+  <Modal :title="editing ? 'Edit connection' : 'New connection'" width="620px" @close="emit('close')">
     <form id="connection-form" class="form" @submit.prevent="save">
       <fieldset v-if="!editing" class="kinds">
         <legend class="sr-only">Connection type</legend>
         <label v-for="k in KINDS" :key="k.value" class="kind" :class="{ 'kind--on': form.kind === k.value }">
           <input v-model="form.kind" type="radio" name="kind" :value="k.value" class="sr-only" @change="testResult = null" />
-          <Icon :name="k.value === 'mysql' ? 'database' : 'cloud'" :size="18" />
+          <Icon :name="k.value === 'mysql' ? 'database' : k.value === 'delta' ? 'layers' : 'cloud'" :size="18" />
           <span class="kind__text">
             <strong>{{ k.label }}</strong>
             <small>{{ k.hint }}</small>
@@ -204,10 +345,122 @@ async function save() {
       </fieldset>
       <label class="field">
         <span>Name</span>
-        <input v-model="form.name" class="input" :placeholder="isAzure ? form.accountName || 'My storage account' : `${form.user}@${form.host}`" autofocus />
+        <input
+          v-model="form.name"
+          class="input"
+          :placeholder="isDelta ? 'My lake' : isAzure ? form.accountName || 'My storage account' : `${form.user}@${form.host}`"
+          autofocus
+        />
       </label>
 
-      <template v-if="isAzure">
+      <template v-if="isDelta">
+        <label class="field">
+          <span>Stored in</span>
+          <select v-model="form.storage" class="select">
+            <option v-for="o in STORAGES" :key="o.value" :value="o.value">{{ o.label }}</option>
+          </select>
+        </label>
+        <div v-if="!editing && state.info?.inDocker" class="azurite">
+          <span class="muted">Trying it out?</span>
+          <button class="btn btn--sm" type="button" @click="useDemoLake"><Icon name="layers" :size="14" /> Use the demo lake</button>
+        </div>
+        <label class="field">
+          <span>{{ form.storage === "local" ? "Folder" : "Location" }}</span>
+          <input v-model="form.location" class="input mono" required spellcheck="false" autocomplete="off" :placeholder="storageInfo.placeholder" />
+          <small v-if="form.storage === 'local' && state.info?.inDocker">
+            A folder inside DBober's container: mount your lake under /lake (see docker-compose.yml).
+          </small>
+          <small v-else-if="form.storage === 'local'">A folder on the machine running DBober, holding Delta tables or being one.</small>
+          <small v-else-if="storageInfo.hint">{{ storageInfo.hint }}</small>
+        </label>
+        <div class="row">
+          <label class="check grow">
+            <input v-model="form.discover" type="checkbox" />
+            <span>
+              Find tables automatically
+              <small class="faint">Every folder with a _delta_log becomes a table.</small>
+            </span>
+          </label>
+          <label v-if="form.discover" class="field port">
+            <span>Depth</span>
+            <select v-model.number="form.depth" class="select" aria-label="Folder levels to search">
+              <option :value="0">0</option>
+              <option :value="1">1</option>
+              <option :value="2">2</option>
+              <option :value="3">3</option>
+            </select>
+          </label>
+        </div>
+        <label class="field">
+          <span>Tables to add by hand <span class="faint">(optional)</span></span>
+          <textarea v-model="form.tables" class="textarea mono" rows="2" spellcheck="false" placeholder="orders = sales/orders_v2&#10;finance.ledger = s3://other-bucket/ledger" />
+          <small>One per line: name = path. A path may be relative to the location. Prefix the name with a schema, like finance.ledger.</small>
+        </label>
+        <label v-if="DELTA_AUTH[form.storage].length > 1 || form.storage !== 'local'" class="field">
+          <span>Sign in with</span>
+          <select v-model="form.deltaAuth" class="select">
+            <option v-for="a in DELTA_AUTH[form.storage]" :key="a.value" :value="a.value">{{ a.label }}</option>
+          </select>
+          <small v-if="form.deltaAuth === 'credentialChain'">Azure CLI sign-in, managed identity or AZURE_* environment variables on the machine running DBober.</small>
+        </label>
+        <div v-if="form.storage === 's3'" class="row">
+          <label class="field grow">
+            <span>Region</span>
+            <input v-model="form.region" class="input mono" spellcheck="false" placeholder="us-east-1" />
+          </label>
+          <label class="field grow">
+            <span>Endpoint <span class="faint">(S3-compatible)</span></span>
+            <input v-model="form.endpoint" class="input mono" spellcheck="false" placeholder="minio:9000" />
+          </label>
+        </div>
+        <div v-if="form.storage === 's3' && form.endpoint" class="row">
+          <label class="check grow"><input v-model="form.pathStyle" type="checkbox" /> Path-style URLs <small class="faint">(MinIO)</small></label>
+          <label class="check grow"><input v-model="form.useSsl" type="checkbox" /> HTTPS</label>
+        </div>
+        <label v-if="form.deltaAuth === 'keys' || form.deltaAuth === 'hmac'" class="field">
+          <span>{{ form.deltaAuth === "hmac" ? "HMAC key id" : "Access key id" }}</span>
+          <input v-model="form.keyId" class="input mono" required spellcheck="false" autocomplete="off" />
+        </label>
+        <label v-if="form.storage === 'azure' && form.deltaAuth !== 'connectionString'" class="field">
+          <span>Storage account name</span>
+          <input v-model="form.lakeAccount" class="input mono" required spellcheck="false" autocomplete="off" placeholder="mystorageaccount" />
+        </label>
+        <div v-if="form.deltaAuth === 'servicePrincipal'" class="row">
+          <label class="field grow">
+            <span>Tenant id</span>
+            <input v-model="form.lakeTenant" class="input mono" required spellcheck="false" autocomplete="off" />
+          </label>
+          <label class="field grow">
+            <span>Client id</span>
+            <input v-model="form.clientId" class="input mono" required spellcheck="false" autocomplete="off" />
+          </label>
+        </div>
+        <div v-if="lakeSecretLabel" class="field">
+          <span><label for="lake-secret">{{ lakeSecretLabel }}</label></span>
+          <div class="secret">
+            <input
+              id="lake-secret"
+              v-model="form.password"
+              class="input mono"
+              :type="showSecret ? 'text' : 'password'"
+              autocomplete="new-password"
+              spellcheck="false"
+              :required="!(editing && form.keepPassword)"
+              :placeholder="editing && form.keepPassword ? 'Saved (leave empty to keep)' : ''"
+              @input="form.keepPassword = form.keepPassword && !form.password"
+            />
+            <button class="btn btn--ghost btn--icon" type="button" :aria-label="showSecret ? 'Hide' : 'Show'" :aria-pressed="showSecret" @click="showSecret = !showSecret">
+              <Icon :name="showSecret ? 'lock' : 'eye'" :size="14" />
+            </button>
+          </div>
+        </div>
+        <label v-if="editing && props.connection?.hasPassword && lakeSecretLabel" class="check small">
+          <input v-model="form.keepPassword" type="checkbox" :disabled="Boolean(form.password)" />
+          Keep the saved {{ lakeSecretLabel.toLowerCase() }}
+        </label>
+      </template>
+
+      <template v-else-if="isAzure">
         <label class="field">
           <span>Sign in with</span>
           <select v-model="form.auth" class="select">
@@ -329,7 +582,14 @@ async function save() {
             <option v-for="o in COLORS" :key="o.value" :value="o.value">{{ o.label }}</option>
           </select>
         </label>
-        <label class="check grow ro" :data-color="form.color">
+        <label v-if="isDelta" class="check grow ro" :data-color="form.color">
+          <input type="checkbox" checked disabled />
+          <span>
+            Read-only
+            <small class="faint">DBober only reads Delta tables.</small>
+          </span>
+        </label>
+        <label v-else class="check grow ro" :data-color="form.color">
           <input v-model="form.readOnly" type="checkbox" />
           <span>
             Read-only
@@ -345,7 +605,7 @@ async function save() {
         </span>
       </label>
 
-      <button type="button" class="disclosure" :aria-expanded="showAdvanced" @click="showAdvanced = !showAdvanced">
+      <button v-if="!isDelta" type="button" class="disclosure" :aria-expanded="showAdvanced" @click="showAdvanced = !showAdvanced">
         <Icon :name="showAdvanced ? 'chevronDown' : 'chevronRight'" :size="14" /> {{ isAzure ? "Advanced" : "Security and TLS" }}
       </button>
       <div v-if="showAdvanced && isAzure" class="advanced">
@@ -355,7 +615,7 @@ async function save() {
           <small>For sovereign clouds, such as core.chinacloudapi.cn. A connection string carries its own endpoints.</small>
         </label>
       </div>
-      <div v-else-if="showAdvanced" class="advanced">
+      <div v-else-if="showAdvanced && !isDelta" class="advanced">
         <label class="check">
           <input v-model="form.sslEnabled" type="checkbox" />
           Connect with TLS
@@ -380,7 +640,7 @@ async function save() {
       </div>
 
       <p class="faint small">
-        {{ isAzure ? "Keys, SAS tokens, connection strings and client secrets" : "Passwords" }} are encrypted on the server and never sent back to the browser or the assistant.
+        {{ isAzure || isDelta ? "Keys, SAS tokens, connection strings and client secrets" : "Passwords" }} are encrypted on the server and never sent back to the browser or the assistant.
       </p>
 
       <div v-if="testResult" class="notice" :class="testResult.ok ? 'notice--success' : 'notice--danger'" role="status">
@@ -463,7 +723,7 @@ async function save() {
 }
 .kinds {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: var(--space-2);
   margin: 0;
   padding: 0;

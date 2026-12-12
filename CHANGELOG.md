@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0
+
+### Added
+
+- **Delta Lake connections** (read-only), through an embedded DuckDB and its `delta` extension. Point one at a folder or bucket of Delta tables on a local disk, S3, MinIO, R2, Azure Data Lake/Blob or Google Cloud Storage; DBober finds the tables and shows them as views you can browse, filter and query in DuckDB SQL.
+- A **History** tab for Delta tables: every commit with its operation, author, time and metrics, with buttons to open that version's data, a query for it, or what changed since the version before.
+- **Time travel**: read a Delta table "as of" a version or a time, in the data grid or with `delta_scan(..., version => N)`.
+- Delta connections in projects: semantic models, reports and conversations run DuckDB SQL on them. Both assistants know the dialect; the connection assistant gets a `delta_history` tool.
+- A demo lake (customers, products, orders with four commits) in the Docker image and the sample project. Press **Use the demo lake** in the connection dialog.
+
+### Notes
+
+- The Docker image includes the DuckDB extensions. The desktop app downloads them (about 45 MB, from PyPI, checked by SHA-256) the first time a Delta connection opens.
+- In Docker, local lakes must be mounted under `/lake`. Set `DBOBER_DELTA_LOCAL_ROOTS` to allow other folders.
+- Writing to Delta tables is not supported yet.
+
 ## 0.3.0
 
 ### Added

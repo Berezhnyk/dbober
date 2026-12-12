@@ -32,6 +32,8 @@ jobs:
         run: |
           npx azurite --silent --inMemoryPersistence --skipApiVersionCheck --loose --disableTelemetry &
           for i in $(seq 1 30); do curl -s -o /dev/null 127.0.0.1:10002 && exit 0; sleep 1; done; exit 1
+      - name: DuckDB extensions for the Delta Lake tests
+        run: pnpm --filter server fetch-duckdb-extensions
       - run: pnpm typecheck
       - run: pnpm test
         env:

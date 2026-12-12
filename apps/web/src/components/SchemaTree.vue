@@ -165,11 +165,16 @@ function databaseMenu(event: MouseEvent, c: Connection, db: string) {
 }
 
 function tableMenu(event: MouseEvent, c: Connection, db: string, t: TableSummary) {
+  const delta = c.kind === "delta";
+  // Delta Lake runs DuckDB SQL: double quotes, and schema.table outside "main".
+  const quoted = (name: string) => `"${name.replaceAll('"', '""')}"`;
+  const from = delta ? (db === "main" ? quoted(t.name) : `${quoted(db)}.${quoted(t.name)}`) : `\`${t.name}\``;
   openMenu(event, [
     { label: "Open data", icon: "table", run: () => openTableTab(c.id, db, t.name, "data") },
     { label: "Structure", icon: "columns", run: () => openTableTab(c.id, db, t.name, "structure") },
+    ...(delta ? [{ label: "History", icon: "history", run: () => openTableTab(c.id, db, t.name, "history") }] : []),
     { label: "Show DDL", icon: "code", run: () => openTableTab(c.id, db, t.name, "ddl") },
-    { label: "Query this table", icon: "play", run: () => openQueryTab(c.id, db, `SELECT *\nFROM \`${t.name}\`\nLIMIT 100;`, t.name) },
+    { label: "Query this table", icon: "play", run: () => openQueryTab(c.id, db, `SELECT *\nFROM ${from}\nLIMIT 100;`, t.name) },
   ]);
 }
 
@@ -222,7 +227,8 @@ function formatRows(n: number | null) {
               <span class="tag-dot" />
               <span class="node__name">{{ c.name }}</span>
               <Icon v-if="c.kind === 'azure-storage'" name="cloud" :size="13" class="faint" label="Azure Storage" />
-              <Icon v-if="c.readOnly" name="lock" :size="12" class="faint" label="Read-only" />
+              <Icon v-else-if="c.kind === 'delta'" name="layers" :size="13" class="faint" label="Delta Lake" />
+              <Icon v-if="c.readOnly && c.kind !== 'delta'" name="lock" :size="12" class="faint" label="Read-only" />
             </button>
             <button class="node__more btn btn--ghost btn--icon btn--sm" type="button" :aria-label="`Actions for ${c.name}`" @click="connectionMenu($event, c)">
               <Icon name="more" />
@@ -287,7 +293,7 @@ function formatRows(n: number | null) {
                 <div class="node node--db" :class="{ 'node--active': isActive(c, db) && !activeTab?.table }" @contextmenu="databaseMenu($event, c, db)">
                   <button class="node__main" type="button" @click="toggleDatabase(c, db)">
                     <Icon :name="isOpen(`d:${c.id}:${db}`) ? 'chevronDown' : 'chevronRight'" :size="12" class="node__chevron" />
-                    <Icon name="database" :size="14" class="node__icon" />
+                    <Icon :name="c.kind === 'delta' ? 'folder' : 'database'" :size="14" class="node__icon" />
                     <span class="node__name">{{ db }}</span>
                   </button>
                   <button class="node__more btn btn--ghost btn--icon btn--sm" type="button" :aria-label="`Actions for ${db}`" @click="databaseMenu($event, c, db)">
@@ -306,7 +312,8 @@ function formatRows(n: number | null) {
                         <button class="node__main" type="button" :title="t.comment || t.name" @click="openTableTab(c.id, db, t.name)">
                           <Icon :name="t.type === 'view' ? 'view' : 'table'" :size="14" class="node__icon" />
                           <span class="node__name">{{ t.name }}</span>
-                          <span class="node__meta num" :title="t.rows ? `About ${t.rows.toLocaleString()} rows (MySQL's estimate)` : undefined">{{ formatRows(t.rows) }}</span>
+                          <span v-if="c.kind === 'delta' && t.engine === 'Delta'" class="node__meta" />
+                          <span v-else class="node__meta num" :title="t.rows ? `About ${t.rows.toLocaleString()} rows (MySQL's estimate)` : undefined">{{ formatRows(t.rows) }}</span>
                         </button>
                         <button class="node__more btn btn--ghost btn--icon btn--sm" type="button" :aria-label="`Actions for ${t.name}`" @click="tableMenu($event, c, db, t)">
                           <Icon name="more" />

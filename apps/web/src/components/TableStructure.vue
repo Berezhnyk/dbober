@@ -125,7 +125,7 @@ const ACTIONS = ["RESTRICT", "CASCADE", "SET NULL", "NO ACTION"];
         <div>
           <h2>{{ t.name }} <span class="badge">{{ t.type }}</span></h2>
           <p class="muted">
-            {{ t.engine ?? "" }}<template v-if="t.rows != null"> · about {{ t.rows.toLocaleString() }} rows</template>
+            {{ t.engine ?? "" }}<template v-if="t.rows != null"> · {{ t.delta ? "" : "about " }}{{ t.rows.toLocaleString() }} rows</template>
             <template v-if="t.comment"> · {{ t.comment }}</template>
           </p>
         </div>
@@ -135,6 +135,39 @@ const ACTIONS = ["RESTRICT", "CASCADE", "SET NULL", "NO ACTION"];
           <button class="btn btn--sm btn--danger" type="button" @click="dropTable"><Icon name="trash" :size="14" /> Drop</button>
         </div>
       </header>
+
+      <section v-if="t.delta" class="delta">
+        <div class="section__head"><h3>Delta table</h3></div>
+        <dl class="facts">
+          <div><dt>Location</dt><dd class="mono path">{{ t.delta.path }}</dd></div>
+          <div><dt>Version</dt><dd class="num">{{ t.delta.version ?? "?" }}<button class="link" type="button" @click="tab.view = 'history'">history</button></dd></div>
+          <div v-if="t.delta.files != null"><dt>Data files</dt><dd class="num">{{ t.delta.files.toLocaleString() }}</dd></div>
+          <div><dt>Partitioned by</dt><dd class="mono">{{ t.delta.partitionColumns.join(", ") || "nothing" }}</dd></div>
+          <div v-if="t.delta.lastCommitAt"><dt>Last commit</dt><dd>{{ new Date(t.delta.lastCommitAt).toLocaleString() }}</dd></div>
+          <div v-if="t.delta.createdAt"><dt>Created</dt><dd>{{ new Date(t.delta.createdAt).toLocaleString() }}</dd></div>
+          <div>
+            <dt>Protocol</dt>
+            <dd>reader {{ t.delta.minReaderVersion ?? "?" }}, writer {{ t.delta.minWriterVersion ?? "?" }}</dd>
+          </div>
+          <div v-if="t.delta.readerFeatures.length || t.delta.writerFeatures.length">
+            <dt>Features</dt>
+            <dd class="features">
+              <span v-for="f in [...new Set([...t.delta.readerFeatures, ...t.delta.writerFeatures])]" :key="f" class="badge">{{ f }}</span>
+            </dd>
+          </div>
+        </dl>
+        <template v-if="Object.keys(t.delta.properties).length">
+          <h4>Table properties</h4>
+          <table class="spec">
+            <tbody>
+              <tr v-for="(v, k) in t.delta.properties" :key="k">
+                <td class="mono">{{ k }}</td>
+                <td class="mono">{{ v }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </template>
+      </section>
 
       <section>
         <div class="section__head">
@@ -175,7 +208,7 @@ const ACTIONS = ["RESTRICT", "CASCADE", "SET NULL", "NO ACTION"];
         </table>
       </section>
 
-      <section v-if="t.type === 'table'">
+      <section v-if="t.type === 'table' && !t.delta">
         <div class="section__head">
           <h3>Indexes <span class="faint num">{{ t.indexes.length }}</span></h3>
           <button v-if="!readOnly" class="btn btn--sm" type="button" @click="openIndexDialog"><Icon name="plus" :size="14" /> Index</button>
@@ -207,7 +240,7 @@ const ACTIONS = ["RESTRICT", "CASCADE", "SET NULL", "NO ACTION"];
         </table>
       </section>
 
-      <section v-if="t.type === 'table'">
+      <section v-if="t.type === 'table' && !t.delta">
         <div class="section__head">
           <h3>Foreign keys <span class="faint num">{{ t.foreignKeys.length }}</span></h3>
           <button v-if="!readOnly" class="btn btn--sm" type="button" @click="openFkDialog"><Icon name="plus" :size="14" /> Foreign key</button>
@@ -316,6 +349,38 @@ const ACTIONS = ["RESTRICT", "CASCADE", "SET NULL", "NO ACTION"];
 </template>
 
 <style scoped>
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--space-2) var(--space-4);
+  margin: 0 0 var(--space-3);
+}
+.facts dt {
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.facts dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: 2px 0 0;
+}
+.facts .path {
+  word-break: break-all;
+}
+.facts div:first-child {
+  grid-column: 1 / -1;
+}
+.features {
+  gap: var(--space-1);
+}
+.delta h4 {
+  margin: var(--space-3) 0 var(--space-2);
+  font-size: var(--text-sm);
+}
 .structure {
   height: 100%;
   padding: var(--space-4) var(--space-5) var(--space-6);

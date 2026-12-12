@@ -18,8 +18,10 @@ export interface Tab {
   prefix?: string;
   /** Query tabs: the editor text, kept across reloads. */
   sql?: string;
-  /** Table tabs: which view is open. */
-  view?: "data" | "structure" | "ddl";
+  /** Table tabs: which view is open ("history" for Delta tables). */
+  view?: "data" | "structure" | "ddl" | "history";
+  /** Delta table tabs: show the data as of this version or time instead of the latest. */
+  asOf?: { version?: number; timestamp?: string };
   savedQueryId?: string;
   /** Project and report tabs have no connection ("" in connectionId). */
   projectId?: string;
