@@ -58,3 +58,37 @@ export function exitWithParent(stop: () => void) {
   process.stdin.on("error", stop);
   process.stdin.resume();
 }
+
+/**
+ * The first line on stdin: how the desktop shell hands over the encryption key from the OS
+ * keychain. An environment variable would be visible to other processes; a pipe is not.
+ */
+export function readFirstLine(input: NodeJS.ReadableStream = process.stdin, timeoutMs = 10_000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let buffer = "";
+    const done = (error?: Error) => {
+      clearTimeout(timer);
+      input.off("data", onData);
+      input.off("end", onEnd);
+      input.pause();
+      if (error) reject(error);
+      else resolve(buffer.slice(0, buffer.indexOf("\n")).trim());
+    };
+    const onData = (chunk: Buffer | string) => {
+      buffer += chunk.toString();
+      if (buffer.includes("\n")) done();
+    };
+    const onEnd = () => done(new Error("stdin closed before the encryption key arrived"));
+    const timer = setTimeout(() => done(new Error("no encryption key on stdin")), timeoutMs);
+    input.on("data", onData);
+    input.on("end", onEnd);
+    input.resume();
+  });
+}
+
+/** A 32-byte key from its base64 form, or an error that says what is wrong. */
+export function keyFromBase64(text: string): Buffer {
+  const key = Buffer.from(text, "base64");
+  if (key.length !== 32) throw new Error(`The encryption key must be 32 bytes, got ${key.length}.`);
+  return key;
+}

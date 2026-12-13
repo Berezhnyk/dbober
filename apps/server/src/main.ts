@@ -17,7 +17,7 @@ import { SqlEngines } from "./engines.ts";
 import { KnowledgeService } from "./knowledge.ts";
 import { ProjectService } from "./projects.ts";
 import { createBackupApi } from "./backup.ts";
-import { createDesktopApi, exitWithParent } from "./desktop.ts";
+import { createDesktopApi, exitWithParent, keyFromBase64, readFirstLine } from "./desktop.ts";
 import { createApi } from "./routes.ts";
 import { createProjectsApi } from "./routes-projects.ts";
 import { CONTENT_SECURITY_POLICY, LoginLimiter, requestGuard } from "./security.ts";
@@ -26,7 +26,10 @@ import type { AppInfo } from "./types.ts";
 
 const VERSION = "0.4.0";
 
-const store = new Store(config.dataDir, SecretBox.fromDataDir(config.dataDir, config.secret));
+// In the desktop app the key comes from the OS keychain through the shell; otherwise from
+// DBOBER_SECRET or the secret.key file in the data folder.
+const box = config.keyFromStdin ? new SecretBox(keyFromBase64(await readFirstLine())) : SecretBox.fromDataDir(config.dataDir, config.secret);
+const store = new Store(config.dataDir, box);
 const delta = new DeltaService(store, {
   extensionDir: config.duckdbExtensions,
   download: config.duckdbDownload,

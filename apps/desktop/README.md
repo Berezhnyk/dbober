@@ -14,6 +14,14 @@ shell around the same DBober server the Docker image runs:
 - Files the UI exports (CSV, backups) are saved to the Downloads folder.
 - AI provider keys are added in the app under **AI models** (the key button in the top bar), and are stored
   encrypted like connection passwords.
+- The key that encrypts saved passwords and AI keys lives in the OS keychain (Keychain on macOS, Credential
+  Manager on Windows, the Secret Service, e.g. GNOME Keyring or KWallet, on Linux), under
+  `app.dbober.desktop` / `connection-encryption-key`. The shell hands it to the server over stdin, so a copy
+  of the data folder alone can't decrypt anything. Installs from 0.3.0 move their `secret.key` file into
+  the keychain on first launch and delete it. On Linux without a Secret Service the file stays and is used
+  as before. If the key is in the keychain but the keychain can't be read (locked), the app says so and
+  stops rather than making a new key. Backups made with **Backup** carry their own passphrase, so they
+  restore on any machine.
 - On launch and once a day the app checks GitHub Releases. When a newer version is published it asks, then
   downloads it, checks its signature and restarts.
 
@@ -70,8 +78,40 @@ everyone has to reinstall.
 | `APPLE_PASSWORD` | An app-specific password for that Apple ID |
 | `APPLE_TEAM_ID` | The team ID |
 
-**Windows signing** is not set up yet. Unsigned installers work, but SmartScreen warns until the app has
-built a reputation. Adding Azure Trusted Signing later needs no change to the app.
+**Windows signing** (optional) uses [Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/quickstart)
+(formerly Trusted Signing). Without it Windows builds are unsigned: they work, but SmartScreen warns.
+The workflow signs as soon as the variables below are set; nothing else changes.
+
+1. An Azure subscription (pay-as-you-go is fine). Under **Subscriptions → Resource providers**, register
+   `Microsoft.CodeSigning`.
+2. Create an **Artifact Signing account** (Basic SKU) in a resource group, in a region near you, e.g. West
+   Europe. Note its name and its **Account URI** on the Overview page, e.g. `https://weu.codesigning.azure.net`.
+3. On the account, **Access control (IAM)**: give yourself **Artifact Signing Identity Verifier**.
+4. **Identity validations → New identity → Public.** Public Trust is open to organizations in the EU (and
+   other listed countries), but to individual developers only in the US and Canada, so this needs an
+   organization: legal name, business ID, an email on the organization's own domain. Validation takes
+   1–30 business days.
+5. When it shows **Completed**: **Certificate profiles → Create → Public Trust**, pick the validation. Note
+   the profile name.
+6. **Microsoft Entra ID → App registrations → New registration** (e.g. `dbober-signing`), then
+   **Certificates & secrets → New client secret**. Note the Application (client) ID, Directory (tenant) ID
+   and the secret's value.
+7. On the signing account, **Access control (IAM) → Add role assignment → Artifact Signing Certificate
+   Profile Signer** → the app registration.
+8. In GitHub, **Settings → Secrets and variables → Actions**:
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| Variable | `ARTIFACT_SIGNING_ENDPOINT` | The Account URI, e.g. `https://weu.codesigning.azure.net` |
+| Variable | `ARTIFACT_SIGNING_ACCOUNT` | The signing account's name |
+| Variable | `ARTIFACT_SIGNING_PROFILE` | The certificate profile's name |
+| Secret | `AZURE_CLIENT_ID` | The app registration's Application (client) ID |
+| Secret | `AZURE_TENANT_ID` | The Directory (tenant) ID |
+| Secret | `AZURE_CLIENT_SECRET` | The client secret's value (it expires: renew it before then) |
+
+Release builds then install [`artifact-signing-cli`](https://github.com/levminer/trusted-signing-cli) and
+Tauri runs it on the app and the installers. Check a release with **Properties → Digital Signatures** on the
+`-setup.exe`.
 
 ## Platforms
 
