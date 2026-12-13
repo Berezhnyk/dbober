@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.1
+
+### Security
+
+- **Desktop app**: the key that encrypts saved passwords and AI keys moves from a `secret.key` file in the data folder into the OS keychain (Keychain, Credential Manager, Secret Service). Existing installs move it on first launch; saved connections keep working. Linux without a Secret Service keeps the file.
+
+### Added
+
+- Windows release builds are signed with Azure Artifact Signing once its repository variables and secrets are set. See `apps/desktop/README.md`.
+
 ## 0.3.0
 
 ### Added

@@ -10,6 +10,9 @@ name: Desktop app
 #   secrets  TAURI_SIGNING_PRIVATE_KEY(_PASSWORD) the updater private key and its password
 #   secrets  APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
 #            APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID   Developer ID signing and notarization
+#   optional, Windows signing with Azure Artifact Signing:
+#   variables ARTIFACT_SIGNING_ENDPOINT, ARTIFACT_SIGNING_ACCOUNT, ARTIFACT_SIGNING_PROFILE
+#   secrets   AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_TENANT_ID
 on:
   push:
     tags: ["v*"]
@@ -93,19 +96,35 @@ jobs:
             exit 1
           fi
 
-      # Release builds carry the updater's public key; pull request builds skip updater artifacts,
-      # which would need the private key.
+      # Windows release builds are signed with Azure Artifact Signing once its variables are set
+      # (see apps/desktop/README.md); until then they are built unsigned.
+      - name: Install the Windows signing tool
+        if: env.RELEASE == 'true' && runner.os == 'Windows' && vars.ARTIFACT_SIGNING_ENDPOINT != ''
+        run: cargo install artifact-signing-cli --locked
+
+      # Release builds carry the updater's public key (and, on Windows, the signing command); pull
+      # request builds skip updater artifacts, which would need the private key.
       - name: Build settings
         shell: bash
         env:
           PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          WINDOWS: ${{ runner.os == 'Windows' }}
+          SIGN_ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          SIGN_ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          SIGN_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
         run: |
           node -e '
-            const release = process.env.RELEASE === "true";
-            if (release && !process.env.PUBKEY) { console.error("::error::Set the TAURI_UPDATER_PUBKEY repository variable."); process.exit(1); }
+            const env = process.env;
+            const release = env.RELEASE === "true";
+            if (release && !env.PUBKEY) { console.error("::error::Set the TAURI_UPDATER_PUBKEY repository variable."); process.exit(1); }
             const config = release
-              ? { plugins: { updater: { pubkey: process.env.PUBKEY } } }
+              ? { plugins: { updater: { pubkey: env.PUBKEY } } }
               : { bundle: { createUpdaterArtifacts: false } };
+            if (release && env.WINDOWS === "true" && env.SIGN_ENDPOINT) {
+              if (!env.SIGN_ACCOUNT || !env.SIGN_PROFILE) { console.error("::error::Set ARTIFACT_SIGNING_ACCOUNT and ARTIFACT_SIGNING_PROFILE too."); process.exit(1); }
+              config.bundle = { windows: { signCommand: `artifact-signing-cli -e ${env.SIGN_ENDPOINT} -a ${env.SIGN_ACCOUNT} -c ${env.SIGN_PROFILE} -d DBober %1` } };
+              console.log("Windows builds will be signed with Azure Artifact Signing.");
+            }
             require("fs").writeFileSync("apps/desktop/src-tauri/tauri.ci.conf.json", JSON.stringify(config));
           '
 
@@ -122,6 +141,9 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         with:
           projectPath: apps/desktop
           tauriScript: pnpm tauri

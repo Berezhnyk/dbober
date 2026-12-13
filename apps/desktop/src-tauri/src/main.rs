@@ -6,6 +6,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod secret_key;
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -152,6 +154,13 @@ async fn start_server(app: &AppHandle) -> Result<Url, String> {
         ));
     }
 
+    // The key that encrypts saved passwords lives in the OS keychain; the server gets it over
+    // stdin, where no other process can read it (an environment variable would show in `ps`).
+    let key_dir = data_dir.clone();
+    let key = tauri::async_runtime::spawn_blocking(move || secret_key::load(&key_dir))
+        .await
+        .map_err(|e| e.to_string())??;
+
     let command = app
         .shell()
         .sidecar("node")
@@ -171,12 +180,24 @@ async fn start_server(app: &AppHandle) -> Result<Url, String> {
             ("DBOBER_AUTH", String::new()),
             ("DBOBER_PUBLIC_URL", String::new()),
             ("NODE_OPTIONS", String::new()),
+            ("DBOBER_SECRET", String::new()),
+            (
+                "DBOBER_KEY_FROM_STDIN",
+                if key.key().is_some() { "1" } else { "" }.to_string(),
+            ),
         ]);
 
     let _ = writeln!(log, "--- DBober {} starting on port {port}", app.package_info().version);
-    let (mut events, child) = command
+    let _ = writeln!(log, "--- {}", key.describe());
+    let (mut events, mut child) = command
         .spawn()
         .map_err(|e| format!("Could not start the DBober server: {e}"))?;
+    if let Some(k) = key.key() {
+        if let Err(e) = child.write(format!("{k}\n").as_bytes()) {
+            let _ = child.kill();
+            return Err(format!("Could not hand the encryption key to the server: {e}"));
+        }
+    }
     *app.state::<Server>().child.lock().unwrap() = Some(child);
 
     // Copy the server's output to the log, and notice if it stops.

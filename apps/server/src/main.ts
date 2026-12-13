@@ -16,16 +16,19 @@ import { MySqlService } from "./mysql.ts";
 import { KnowledgeService } from "./knowledge.ts";
 import { ProjectService } from "./projects.ts";
 import { createBackupApi } from "./backup.ts";
-import { createDesktopApi, exitWithParent } from "./desktop.ts";
+import { createDesktopApi, exitWithParent, keyFromBase64, readFirstLine } from "./desktop.ts";
 import { createApi } from "./routes.ts";
 import { createProjectsApi } from "./routes-projects.ts";
 import { CONTENT_SECURITY_POLICY, LoginLimiter, requestGuard } from "./security.ts";
 import { Store } from "./store.ts";
 import type { AppInfo } from "./types.ts";
 
-const VERSION = "0.3.0";
+const VERSION = "0.3.1";
 
-const store = new Store(config.dataDir, SecretBox.fromDataDir(config.dataDir, config.secret));
+// In the desktop app the key comes from the OS keychain through the shell; otherwise from
+// DBOBER_SECRET or the secret.key file in the data folder.
+const box = config.keyFromStdin ? new SecretBox(keyFromBase64(await readFirstLine())) : SecretBox.fromDataDir(config.dataDir, config.secret);
+const store = new Store(config.dataDir, box);
 const db = new MySqlService(store);
 const azure = new AzureStorageService(store);
 db.inDocker = config.inDocker;
