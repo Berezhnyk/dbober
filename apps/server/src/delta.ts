@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
 import { azureCliToken, type CliToken } from "./azure-cli.ts";
+import { createAzureLister, type AzureLister } from "./delta-azure.ts";
 import { DUCKDB_VERSION, duckPlatform, fetchExtensions, haveExtensions } from "./duckdb-extensions.ts";
 import { DbError, toJsonValue } from "./mysql.ts";
 import { firstKeyword, splitStatements, stripComments } from "./sql.ts";
@@ -71,6 +72,15 @@ interface Lake {
   discoveredAt: number;
   /** When the storage sign-in (an Azure CLI token) runs out; the lake is reopened before then. */
   expiresAt?: number;
+  /** Lists Azure folders with the Azure SDK (DuckDB's listing fails on OneLake). */
+  azure?: AzureLister;
+}
+
+/** Lists the files matching a glob of literal and "*" segments. */
+type Glob = (pattern: string) => Promise<string[]>;
+
+function duckGlob(c: DuckDBConnection): Glob {
+  return async (pattern) => (await c.runAndReadAll(`SELECT file FROM glob(${literal(pattern)})`)).getRowsJson().map(([f]) => String(f));
 }
 
 type DuckApi = typeof import("@duckdb/node-api");
@@ -187,6 +197,7 @@ export class DeltaService {
         c.closeSync();
       }
       const lake: Lake = { instance, location, options, tables: new Map(), discoveredAt: 0, expiresAt: cli?.expiresAt };
+      if (options.storage === "azure") lake.azure = createAzureLister(options, location, secret, cli);
       await this.discover(lake);
       return lake;
     } catch (error) {
@@ -279,7 +290,7 @@ export class DeltaService {
           const pattern = `${location}/${"*/".repeat(d)}_delta_log/*`;
           let rows: unknown[][];
           try {
-            rows = (await c.runAndReadAll(`SELECT file FROM glob(${literal(pattern)})`)).getRowsJson();
+            rows = (await (lake.azure?.glob ?? duckGlob(c))(pattern)).map((f) => [f]);
           } catch (error) {
             // Data Lake Storage (and OneLake) answers 404 when the folder a pattern starts in is
             // missing, such as <location>/_delta_log for a folder of tables: no matches at that depth.
@@ -386,9 +397,9 @@ export class DeltaService {
   }
 
   async table(id: string, schema: string, table: string): Promise<TableDetails> {
-    const { table: t } = await this.lakeTable(id, schema, table);
+    const { lake, table: t } = await this.lakeTable(id, schema, table);
     return this.withConnection(id, async (c) => {
-      const info = await tableInfo(c, t.path);
+      const info = await tableInfo(c, lake.azure?.glob ?? duckGlob(c), t.path);
       const columns = await describe(c, schema, table, info.partitionColumns, info.columnComments);
       const delta = info.delta;
       let rows: number | null = null;
@@ -438,10 +449,10 @@ export class DeltaService {
 
   /** The table's commits, newest first. `before` pages to older ones. */
   async history(id: string, schema: string, table: string, options: { limit?: number; before?: number } = {}): Promise<DeltaHistory> {
-    const { table: t } = await this.lakeTable(id, schema, table);
+    const { lake, table: t } = await this.lakeTable(id, schema, table);
     const limit = Math.min(Math.max(options.limit ?? 50, 1), 500);
     return this.withConnection(id, async (c) => {
-      const log = await logFiles(c, t.path);
+      const log = await logFiles(lake.azure?.glob ?? duckGlob(c), t.path);
       const versions = log.commits.filter((v) => options.before == null || v < options.before);
       const page = versions.slice(0, limit);
       const texts = await readLogFiles(c, t.path, page);
@@ -794,11 +805,11 @@ interface LogListing {
   checkpoint: { version: number; files: string[] } | null;
 }
 
-async function logFiles(c: DuckDBConnection, path: string): Promise<LogListing> {
-  const reader = await c.runAndReadAll(`SELECT file FROM glob(${literal(`${path}/_delta_log/*`)})`);
+async function logFiles(glob: Glob, path: string): Promise<LogListing> {
+  const files = await glob(`${path}/_delta_log/*`);
   const commits: number[] = [];
   const checkpoints = new Map<number, string[]>();
-  for (const [file] of reader.getRowsJson()) {
+  for (const file of files) {
     const name = String(file).replaceAll("\\", "/").split("/").at(-1)!;
     const commit = /^(\d{20})\.json$/.exec(name);
     if (commit) commits.push(Number(commit[1]));
@@ -872,8 +883,12 @@ function toCommit(version: number, text: string): DeltaCommit {
 }
 
 /** Protocol, metadata and latest commit time from the log: newest JSON commits first, else the checkpoint. */
-async function tableInfo(c: DuckDBConnection, path: string): Promise<{ delta: DeltaTableInfo; partitionColumns: string[]; columnComments: Record<string, string> }> {
-  const log = await logFiles(c, path);
+async function tableInfo(
+  c: DuckDBConnection,
+  glob: Glob,
+  path: string,
+): Promise<{ delta: DeltaTableInfo; partitionColumns: string[]; columnComments: Record<string, string> }> {
+  const log = await logFiles(glob, path);
   let metaData: Record<string, unknown> | undefined;
   let protocol: Record<string, unknown> | undefined;
   let lastCommitAt: string | null = null;

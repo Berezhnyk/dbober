@@ -254,3 +254,13 @@ test("an Azure CLI token becomes an access_token secret", async () => {
   assert.match(sql, /PROVIDER 'access_token', ACCESS_TOKEN 'tok''en', ACCOUNT_NAME 'onelake'/);
   assert.doesNotMatch(sql, /credential_chain/);
 });
+
+test("abfss and az locations split into container and path", async () => {
+  const { azureRoot } = await import("../src/delta-azure.ts");
+  const one = azureRoot("abfss://ws-id@onelake.dfs.fabric.microsoft.com/lh-id/Tables");
+  assert.deepEqual(one, {
+    root: { prefix: "abfss://ws-id@onelake.dfs.fabric.microsoft.com", container: "ws-id", blobUrl: "https://onelake.blob.fabric.microsoft.com" },
+    path: "lh-id/Tables",
+  });
+  assert.deepEqual(azureRoot("az://lake/shop"), { root: { prefix: "az://lake", container: "lake" }, path: "shop" });
+});
