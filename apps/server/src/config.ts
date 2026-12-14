@@ -45,6 +45,8 @@ export const config = {
     env.DBOBER_DUCKDB_EXTENSIONS ?? (desktop ? join(resolve(env.DBOBER_DATA_DIR ?? "./data"), "duckdb-extensions") : fileURLToPath(new URL("../duckdb-extensions", import.meta.url))),
   ),
   /** Download missing DuckDB extensions from pypi.org on first use. Default: on in the desktop app. */
+  /** CHAIN for Azure "default credential chain" lakes; the desktop app uses the Azure CLI sign-in first. */
+  azureCredentialChain: env.DBOBER_AZURE_CREDENTIAL_CHAIN || (desktop ? "cli;env" : undefined),
   duckdbDownload: env.DBOBER_DUCKDB_DOWNLOAD ? env.DBOBER_DUCKDB_DOWNLOAD === "1" : desktop,
   /**
    * Folders local Delta lakes may be in, comma-separated; "off" refuses local lakes. Unset: anywhere

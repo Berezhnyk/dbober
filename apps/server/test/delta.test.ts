@@ -206,3 +206,27 @@ describe("Delta Lake on the demo lake", { skip: haveExtensions ? false : "DuckDB
     assert.equal((await engines.delta.history(conn.id, "main", "orders")).commits.length, 4);
   });
 });
+
+test("azure account comes from an abfss location, OneLake included", async () => {
+  const { azureAccountFromLocation, secretStatement } = await import("../src/delta.ts");
+  assert.equal(azureAccountFromLocation("abfss://ws-id@onelake.dfs.fabric.microsoft.com/lh-id/Tables"), "onelake");
+  assert.equal(azureAccountFromLocation("abfss://data@MyAcct.dfs.core.windows.net/lake"), "myacct");
+  assert.equal(azureAccountFromLocation("az://container/path"), undefined);
+  const sql = secretStatement(
+    { storage: "azure", location: "abfss://ws@onelake.dfs.fabric.microsoft.com/lh/Tables", discover: true, auth: "credentialChain" },
+    "abfss://ws@onelake.dfs.fabric.microsoft.com/lh/Tables",
+    undefined,
+  );
+  assert.match(sql ?? "", /ACCOUNT_NAME 'onelake'/);
+  assert.doesNotMatch(sql ?? "", /CHAIN/);
+  const desktop = secretStatement({ storage: "azure", location: "az://c/x", auth: "credentialChain", accountName: "a" }, "az://c/x", undefined, "cli;env");
+  assert.match(desktop ?? "", /CHAIN 'cli;env'/);
+});
+
+test("desktop PATH gains the login shell's folders", async () => {
+  const { addLoginShellPath } = await import("../src/desktop.ts");
+  const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin", SHELL: "/bin/sh" };
+  addLoginShellPath(env);
+  if (process.platform !== "win32") assert.ok(env.PATH!.split(":").includes("/opt/homebrew/bin"));
+  assert.ok(env.PATH!.startsWith("/usr/bin:/bin"));
+});

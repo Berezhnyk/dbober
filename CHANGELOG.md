@@ -8,6 +8,7 @@
 - A **History** tab for Delta tables: every commit with its operation, author, time and metrics, with buttons to open that version's data, a query for it, or what changed since the version before.
 - **Time travel**: read a Delta table "as of" a version or a time, in the data grid or with `delta_scan(..., version => N)`.
 - Delta connections in projects: semantic models, reports and conversations run DuckDB SQL on them. Both assistants know the dialect; the connection assistant gets a `delta_history` tool.
+- Microsoft Fabric lakehouses (OneLake): the storage account comes from an `abfss://` location, and the desktop app signs in with `az login` (it now finds the Azure CLI installed by Homebrew).
 - A demo lake (customers, products, orders with four commits) in the Docker image and the sample project. Press **Use the demo lake** in the connection dialog.
 
 ### Notes

@@ -38,6 +38,12 @@ export { DUCKDB_VERSION, duckPlatform };
 export interface DeltaConfig {
   /** Folder with v<version>/<platform>/<name>.duckdb_extension files. */
   extensionDir: string;
+  /**
+   * The CHAIN of an Azure "default credential chain" secret. The delta extension reads tables with
+   * its own client, which only asks the Azure CLI when the chain names it, so the desktop app sets
+   * "cli;env". Unset: DuckDB's default chain (environment, managed identity, Azure CLI).
+   */
+  azureChain?: string;
   /** Download missing extensions into extensionDir (the desktop app). */
   download?: boolean;
   /** DBober's own data folder, which a local lake may never include. */
@@ -150,7 +156,7 @@ export class DeltaService {
       const c = await instance.connect();
       try {
         for (const ext of ["delta", ...STORAGE_EXTENSIONS[options.storage]]) await c.run(`LOAD ${ext}`);
-        const secretSql = secretStatement(options, location, secret);
+        const secretSql = secretStatement(options, location, secret, this.config.azureChain);
         if (secretSql) await c.run(secretSql);
         const allowed = [location, ...(options.tables ?? []).map((t) => tablePath(location, t.path, options.storage))].map((p) => (p.endsWith("/") ? p : `${p}/`));
         await c.run(`SET allowed_directories = [${allowed.map(literal).join(", ")}]`);
@@ -535,8 +541,17 @@ function asOfArg(asOf: NonNullable<RowsQuery["asOf"]>): string {
   return `timestamp => TIMESTAMPTZ ${literal(new Date(ts).toISOString())}`;
 }
 
+/**
+ * The storage account in an abfss:// location: `container@account.dfs.core.windows.net`, or
+ * `onelake` for Microsoft Fabric (`workspace@onelake.dfs.fabric.microsoft.com`).
+ */
+export function azureAccountFromLocation(location: string): string | undefined {
+  const m = /^abfss:\/\/[^@/]+@([a-z0-9]+)\.(dfs|blob)\./i.exec(location.trim());
+  return m?.[1]?.toLowerCase();
+}
+
 /** The secret DuckDB uses for the lake's storage, scoped to the lake. */
-export function secretStatement(o: DeltaLakeOptions, location: string, secret: string | undefined): string | null {
+export function secretStatement(o: DeltaLakeOptions, location: string, secret: string | undefined, azureChain?: string): string | null {
   const parts: string[] = [];
   const set = (name: string, value: string | undefined | boolean) => {
     if (value === undefined || value === "") return;
@@ -566,6 +581,7 @@ export function secretStatement(o: DeltaLakeOptions, location: string, secret: s
       set("SCOPE", scope);
       return `CREATE SECRET dbober_lake (TYPE gcs, ${parts.join(", ")})`;
     case "azure":
+      o = { ...o, accountName: o.accountName || azureAccountFromLocation(location) };
       switch (o.auth) {
         case "connectionString":
           if (!secret) throw new DbError("Enter the connection string.");
@@ -586,6 +602,7 @@ export function secretStatement(o: DeltaLakeOptions, location: string, secret: s
         case "credentialChain":
           if (!o.accountName) throw new DbError("Enter the storage account name.");
           set("PROVIDER", "credential_chain");
+          set("CHAIN", azureChain);
           set("ACCOUNT_NAME", o.accountName);
           break;
         default:
@@ -606,6 +623,13 @@ function toDeltaError(error: unknown): DbError {
     return new DbError(`${message.split("\n")[0]}. A Delta Lake connection can only read inside its own location and tables.`, { code: "outside_lake", status: 403 });
   }
   if (/INTERRUPT/i.test(message)) return new DbError("The query was stopped.", { code: "interrupted" });
+  if (/ChainedTokenCredential|AzureCliCredential|Azure Cli not installed|get-access-token/i.test(message)) {
+    return new DbError(
+      `${message.split("\n")[0]} The default credential chain found no Azure sign-in. Sign in with \`az login\` (Azure CLI) on this computer and try again, ` +
+        "or set AZURE_TENANT_ID, AZURE_CLIENT_ID and AZURE_CLIENT_SECRET, or use a service principal. In Docker the Azure CLI on your computer is not visible.",
+      { code: "azure_sign_in" },
+    );
+  }
   const [, kind] = /^([A-Za-z ]+ Error):/.exec(message) ?? [];
   return new DbError(message.replace(/\n+LINE \d+:[\s\S]*$/, "").trim(), { code: kind?.toLowerCase().replaceAll(" ", "_") });
 }

@@ -102,7 +102,7 @@ const STORAGES: { value: DeltaStorage; label: string; placeholder: string; hint:
     value: "azure",
     label: "Azure Data Lake / Blob Storage",
     placeholder: "abfss://container@account.dfs.core.windows.net/lake",
-    hint: "abfss:// for Data Lake Storage Gen2, az://container/path for Blob Storage.",
+    hint: "abfss:// for Data Lake Storage Gen2 and Microsoft Fabric OneLake (the ABFS path from a lakehouse's Properties), az://container/path for Blob Storage.",
   },
   { value: "gcs", label: "Google Cloud Storage", placeholder: "gs://bucket/path/to/lake", hint: "" },
 ];
@@ -132,6 +132,8 @@ watch(
 );
 
 const isDelta = computed(() => form.kind === "delta");
+/** The account in an abfss:// location (`onelake` for Microsoft Fabric), so the field can stay empty. */
+const lakeAccountFromLocation = computed(() => /^abfss:\/\/[^@/]+@([a-z0-9]+)\.(dfs|blob)\./i.exec(form.location.trim())?.[1]?.toLowerCase() ?? "");
 const storageInfo = computed(() => STORAGES.find((s) => s.value === form.storage)!);
 
 /** The secret field for the chosen Delta sign-in, if it has one. */
@@ -423,7 +425,16 @@ async function save() {
         </label>
         <label v-if="form.storage === 'azure' && form.deltaAuth !== 'connectionString'" class="field">
           <span>Storage account name</span>
-          <input v-model="form.lakeAccount" class="input mono" required spellcheck="false" autocomplete="off" placeholder="mystorageaccount" />
+          <input
+            v-model="form.lakeAccount"
+            class="input mono"
+            :required="!lakeAccountFromLocation"
+            spellcheck="false"
+            autocomplete="off"
+            :placeholder="lakeAccountFromLocation || 'mystorageaccount'"
+          />
+          <small v-if="lakeAccountFromLocation">Taken from the location when left empty.</small>
+          <small v-else-if="form.deltaAuth === 'credentialChain'">Uses <code>az login</code> on this computer, or AZURE_* environment variables.</small>
         </label>
         <div v-if="form.deltaAuth === 'servicePrincipal'" class="row">
           <label class="field grow">

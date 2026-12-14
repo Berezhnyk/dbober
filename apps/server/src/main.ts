@@ -17,12 +17,14 @@ import { SqlEngines } from "./engines.ts";
 import { KnowledgeService } from "./knowledge.ts";
 import { ProjectService } from "./projects.ts";
 import { createBackupApi } from "./backup.ts";
-import { createDesktopApi, exitWithParent, keyFromBase64, readFirstLine } from "./desktop.ts";
+import { addLoginShellPath, createDesktopApi, exitWithParent, keyFromBase64, readFirstLine } from "./desktop.ts";
 import { createApi } from "./routes.ts";
 import { createProjectsApi } from "./routes-projects.ts";
 import { CONTENT_SECURITY_POLICY, LoginLimiter, requestGuard } from "./security.ts";
 import { Store } from "./store.ts";
 import type { AppInfo } from "./types.ts";
+
+if (config.desktop) addLoginShellPath();
 
 const VERSION = "0.4.0";
 
@@ -38,6 +40,7 @@ const delta = new DeltaService(store, {
   memoryLimit: config.duckdbMemoryLimit,
   threads: config.duckdbThreads,
   inDocker: config.inDocker,
+  azureChain: config.azureCredentialChain,
 });
 const db = new SqlEngines(store, delta);
 const azure = new AzureStorageService(store);

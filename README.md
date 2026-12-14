@@ -72,6 +72,8 @@ A **Delta Lake** connection reads [Delta tables](https://delta.io) through an em
 | Azure Data Lake / Blob | `abfss://container@account.dfs.core.windows.net/path` or `az://container/path` | connection string (a SAS one works), account key, service principal, the default credential chain, or anonymous for public containers |
 | Google Cloud Storage | `gs://bucket/path` | HMAC key id and secret |
 
+**Microsoft Fabric**: a lakehouse's tables are Delta tables in OneLake. Use Azure storage, the **ABFS path** from the lakehouse's *Tables › Properties* as the location (`abfss://<workspace>@onelake.dfs.fabric.microsoft.com/<lakehouse>/Tables`), and a service principal or the default credential chain (`az login` on your computer for the desktop app). The account name `onelake` is filled in from the location.
+
 - **Querying**: DuckDB SQL in the query tab (`SELECT`, `DESCRIBE`, `SUMMARIZE`, `PIVOT`, `EXPLAIN`). Each table is a view, so `SELECT * FROM orders` and `FROM sales.orders` work. Writes, `ATTACH`, `COPY`, `INSTALL` and reading files outside the lake are refused.
 - **History and time travel**: the **History** tab lists each commit (operation, who, when, rows added and removed). Open any version's data, a query for it, or a comparison with the version before. In a query, `delta_scan('<table path>', version => 3)` reads an earlier version.
 - **Projects and assistants**: Delta connections work in semantic models, reports and conversations like MySQL ones, in DuckDB SQL. The assistant also has a `delta_history` tool.
@@ -83,6 +85,7 @@ The Docker image includes the DuckDB extensions and a demo lake: add a Delta Lak
 | `DBOBER_DELTA_LOCAL_ROOTS` | `/lake` in Docker, anywhere elsewhere | Folders local lakes may live in, comma-separated; `off` turns local lakes off. DBober's data folder is always refused. |
 | `DBOBER_DUCKDB_MEMORY_LIMIT` | `1GB` | Memory one lake may use. |
 | `DBOBER_DUCKDB_THREADS` | 4 | Threads one lake may use. |
+| `DBOBER_AZURE_CREDENTIAL_CHAIN` | `cli;env` in the desktop app | DuckDB's chain for Azure lakes that use the default credential chain, such as `cli;env;managed_identity`. |
 | `DBOBER_DUCKDB_DOWNLOAD` | `1` in the desktop app | `1` downloads missing DuckDB extensions from PyPI on first use. |
 
 ## Projects, semantic models and reports
