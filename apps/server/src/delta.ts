@@ -230,16 +230,27 @@ export class DeltaService {
       if (options.discover !== false) {
         const depth = Math.min(Math.max(options.depth ?? 2, 0), 3);
         const dirs = new Set<string>();
+        let missing = 0;
         for (let d = 0; d <= depth; d++) {
           const pattern = `${location}/${"*/".repeat(d)}_delta_log/*`;
-          const reader = await c.runAndReadAll(`SELECT file FROM glob(${literal(pattern)})`);
-          for (const [file] of reader.getRowsJson()) {
+          let rows: unknown[][];
+          try {
+            rows = (await c.runAndReadAll(`SELECT file FROM glob(${literal(pattern)})`)).getRowsJson();
+          } catch (error) {
+            // Data Lake Storage (and OneLake) answers 404 when the folder a pattern starts in is
+            // missing, such as <location>/_delta_log for a folder of tables: no matches at that depth.
+            if (!isPathNotFound(error)) throw error;
+            missing++;
+            continue;
+          }
+          for (const [file] of rows) {
             const dir = String(file).replaceAll("\\", "/").replace(/\/_delta_log\/[^/]*$/, "");
             dirs.add(dir);
           }
           // A table's folder holds data, not more tables.
           if (d === 0 && dirs.size) break;
         }
+        if (missing > depth) throw new DbError(`${location} was not found. Check the location (for Fabric, the ABFS path from the lakehouse's Tables › Properties).`);
         const tableDirs = [...dirs].filter((dir) => ![...dirs].some((other) => other !== dir && dir.startsWith(`${other}/`)));
         for (const dir of tableDirs.sort()) {
           const rel = dir === location ? "" : dir.slice(location.length + 1);
@@ -613,6 +624,12 @@ export function secretStatement(o: DeltaLakeOptions, location: string, secret: s
       set("SCOPE", scope);
       return `CREATE SECRET dbober_lake (TYPE azure, ${parts.join(", ")})`;
   }
+}
+
+/** A storage "not found" answer, such as Data Lake Storage's 404 PathNotFound. */
+export function isPathNotFound(error: unknown): boolean {
+  const message = (error as Error)?.message ?? String(error);
+  return /\b404\b|PathNotFound|specified path does not exist|ContainerNotFound|BlobNotFound/i.test(message);
 }
 
 function toDeltaError(error: unknown): DbError {

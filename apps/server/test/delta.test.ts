@@ -230,3 +230,9 @@ test("desktop PATH gains the login shell's folders", async () => {
   if (process.platform !== "win32") assert.ok(env.PATH!.split(":").includes("/opt/homebrew/bin"));
   assert.ok(env.PATH!.startsWith("/usr/bin:/bin"));
 });
+
+test("a 404 from Data Lake Storage counts as not found", async () => {
+  const { isPathNotFound } = await import("../src/delta.ts");
+  assert.ok(isPathNotFound(new Error("Invalid Error: 404 The specified path does not exist.\nThe specified path does not exist.")));
+  assert.ok(!isPathNotFound(new Error("Invalid Error: 403 This request is not authorized")));
+});
