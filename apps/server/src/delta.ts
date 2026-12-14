@@ -7,6 +7,7 @@
 import { existsSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
+import { azureCliToken, type CliToken } from "./azure-cli.ts";
 import { DUCKDB_VERSION, duckPlatform, fetchExtensions, haveExtensions } from "./duckdb-extensions.ts";
 import { DbError, toJsonValue } from "./mysql.ts";
 import { firstKeyword, splitStatements, stripComments } from "./sql.ts";
@@ -68,6 +69,8 @@ interface Lake {
   options: DeltaLakeOptions;
   tables: Map<string, LakeTable>;
   discoveredAt: number;
+  /** When the storage sign-in (an Azure CLI token) runs out; the lake is reopened before then. */
+  expiresAt?: number;
 }
 
 type DuckApi = typeof import("@duckdb/node-api");
@@ -98,6 +101,10 @@ export class DeltaService {
   private readonly lakes = new Map<string, Promise<Lake>>();
   private readonly running = new Map<string, DuckDBConnection>();
   private downloading?: Promise<unknown>;
+  /** Sign-in expiry per open lake, checked without awaiting it. */
+  private expiry = new Map<string, number>();
+  /** Gets an Azure CLI token; replaceable in tests. */
+  cliToken: () => Promise<CliToken> = () => azureCliToken();
 
   constructor(store: Store, config: DeltaConfig) {
     this.store = store;
@@ -118,11 +125,22 @@ export class DeltaService {
   // Lakes -------------------------------------------------------------------------
 
   private lake(id: string): Promise<Lake> {
+    const expiresAt = this.expiry.get(id);
+    if (expiresAt !== undefined && expiresAt - 5 * 60_000 < Date.now()) {
+      // The token is about to run out: open the lake again with a fresh one.
+      const old = this.lakes.get(id);
+      this.lakes.delete(id);
+      this.expiry.delete(id);
+      void old?.then((l) => l.instance.closeSync()).catch(() => undefined);
+    }
     let lake = this.lakes.get(id);
     if (!lake) {
       const conn = this.connection(id);
       lake = this.open(conn.delta!, this.store.getPassword(id));
-      lake.catch(() => this.lakes.delete(id));
+      lake.then(
+        (l) => l.expiresAt !== undefined && this.expiry.set(id, l.expiresAt),
+        () => this.lakes.delete(id),
+      );
       this.lakes.set(id, lake);
     }
     return lake;
@@ -131,6 +149,7 @@ export class DeltaService {
   async forget(id: string) {
     const lake = this.lakes.get(id);
     this.lakes.delete(id);
+    this.expiry.delete(id);
     if (lake) (await lake.catch(() => undefined))?.instance.closeSync();
   }
 
@@ -152,11 +171,13 @@ export class DeltaService {
       memory_limit: this.config.memoryLimit,
       threads: String(this.config.threads),
     });
+    let cli: CliToken | undefined;
     try {
+      cli = await this.azureCliSignIn(options);
       const c = await instance.connect();
       try {
         for (const ext of ["delta", ...STORAGE_EXTENSIONS[options.storage]]) await c.run(`LOAD ${ext}`);
-        const secretSql = secretStatement(options, location, secret, this.config.azureChain);
+        const secretSql = secretStatement(options, location, secret, this.duckChain(), cli?.token);
         if (secretSql) await c.run(secretSql);
         const allowed = [location, ...(options.tables ?? []).map((t) => tablePath(location, t.path, options.storage))].map((p) => (p.endsWith("/") ? p : `${p}/`));
         await c.run(`SET allowed_directories = [${allowed.map(literal).join(", ")}]`);
@@ -165,13 +186,36 @@ export class DeltaService {
       } finally {
         c.closeSync();
       }
-      const lake: Lake = { instance, location, options, tables: new Map(), discoveredAt: 0 };
+      const lake: Lake = { instance, location, options, tables: new Map(), discoveredAt: 0, expiresAt: cli?.expiresAt };
       await this.discover(lake);
       return lake;
     } catch (error) {
       instance.closeSync();
       throw toDeltaError(error);
     }
+  }
+
+  /**
+   * For an Azure lake on the default credential chain, when the chain starts with the Azure CLI
+   * (the desktop app): a token from `az`, or nothing when AZURE_* variables can sign in instead.
+   */
+  private async azureCliSignIn(options: DeltaLakeOptions): Promise<CliToken | undefined> {
+    if (options.storage !== "azure" || options.auth !== "credentialChain") return undefined;
+    const chain = (this.config.azureChain ?? "").split(";").map((s) => s.trim());
+    if (chain[0] !== "cli") return undefined;
+    try {
+      return await this.cliToken();
+    } catch (error) {
+      if (chain.includes("env") && process.env.AZURE_CLIENT_ID && process.env.AZURE_TENANT_ID) return undefined;
+      throw error;
+    }
+  }
+
+  /** The chain DuckDB uses itself: DBober asks the Azure CLI on its own (see azureCliSignIn). */
+  private duckChain(): string | undefined {
+    const chain = this.config.azureChain?.split(";").map((s) => s.trim()).filter(Boolean);
+    if (!chain || chain[0] !== "cli") return this.config.azureChain;
+    return chain.slice(1).join(";") || undefined;
   }
 
   /** Gets missing extensions once (the desktop app), or explains how to get them. */
@@ -562,7 +606,13 @@ export function azureAccountFromLocation(location: string): string | undefined {
 }
 
 /** The secret DuckDB uses for the lake's storage, scoped to the lake. */
-export function secretStatement(o: DeltaLakeOptions, location: string, secret: string | undefined, azureChain?: string): string | null {
+export function secretStatement(
+  o: DeltaLakeOptions,
+  location: string,
+  secret: string | undefined,
+  azureChain?: string,
+  azureToken?: string,
+): string | null {
   const parts: string[] = [];
   const set = (name: string, value: string | undefined | boolean) => {
     if (value === undefined || value === "") return;
@@ -612,8 +662,13 @@ export function secretStatement(o: DeltaLakeOptions, location: string, secret: s
           break;
         case "credentialChain":
           if (!o.accountName) throw new DbError("Enter the storage account name.");
-          set("PROVIDER", "credential_chain");
-          set("CHAIN", azureChain);
+          if (azureToken) {
+            set("PROVIDER", "access_token");
+            set("ACCESS_TOKEN", azureToken);
+          } else {
+            set("PROVIDER", "credential_chain");
+            set("CHAIN", azureChain);
+          }
           set("ACCOUNT_NAME", o.accountName);
           break;
         default:

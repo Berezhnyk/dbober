@@ -236,3 +236,21 @@ test("a 404 from Data Lake Storage counts as not found", async () => {
   assert.ok(isPathNotFound(new Error("Invalid Error: 404 The specified path does not exist.\nThe specified path does not exist.")));
   assert.ok(!isPathNotFound(new Error("Invalid Error: 403 This request is not authorized")));
 });
+
+test("Azure CLI tokens are read from old and new CLI output", async () => {
+  const { parseCliToken } = await import("../src/azure-cli.ts");
+  const fresh = parseCliToken(JSON.stringify({ accessToken: "t1", expires_on: 1765843200, expiresOn: "2025-12-16 00:00:00.000000" }));
+  assert.deepEqual(fresh, { token: "t1", expiresAt: 1765843200_000 });
+  const old = parseCliToken(JSON.stringify({ accessToken: "t2", expiresOn: "2025-12-16 00:00:00.000000" }));
+  assert.equal(old.token, "t2");
+  assert.ok(Number.isFinite(old.expiresAt));
+  assert.throws(() => parseCliToken("{}"), /accessToken/);
+});
+
+test("an Azure CLI token becomes an access_token secret", async () => {
+  const { secretStatement } = await import("../src/delta.ts");
+  const o = { storage: "azure" as const, location: "abfss://ws@onelake.dfs.fabric.microsoft.com/lh/Tables", auth: "credentialChain" as const };
+  const sql = secretStatement(o, o.location, undefined, undefined, "tok'en")!;
+  assert.match(sql, /PROVIDER 'access_token', ACCESS_TOKEN 'tok''en', ACCOUNT_NAME 'onelake'/);
+  assert.doesNotMatch(sql, /credential_chain/);
+});
