@@ -12,6 +12,11 @@ import type { DeltaLakeOptions } from "./types.ts";
 export interface AzureLister {
   /** Paths (in the location's own URI form) matching a glob whose segments are literal or "*". */
   glob(pattern: string): Promise<string[]>;
+  /**
+   * Folders under the location (up to `depth` levels down) that hold a _delta_log, without
+   * descending into tables: one listing per folder, a few at a time.
+   */
+  findTables(location: string, depth: number): Promise<string[]>;
 }
 
 interface Root {
@@ -79,7 +84,43 @@ export function createAzureLister(
       service = new BlobServiceClient(url, new AnonymousCredential(), sdk);
   }
   const container = service.getContainerClient(root.container);
-  return { glob: (pattern) => globBlobs(container, root, pattern) };
+  return {
+    glob: (pattern) => globBlobs(container, root, pattern),
+    findTables: (loc, depth) => findTables(container, root, loc, depth),
+  };
+}
+
+async function findTables(container: ContainerClient, root: Root, location: string, depth: number): Promise<string[]> {
+  const { path } = azureRoot(location);
+  let level = [path ? `${path.replace(/\/+$/, "")}/` : ""];
+  const found: string[] = [];
+  for (let d = 0; d <= depth && level.length; d++) {
+    const next: string[] = [];
+    await eachLimited(level, 8, async (prefix) => {
+      const children: string[] = [];
+      try {
+        for await (const item of container.listBlobsByHierarchy("/", { prefix })) {
+          if (item.kind === "prefix") children.push(item.name.endsWith("/") ? item.name : `${item.name}/`);
+        }
+      } catch (error) {
+        if ((error as { statusCode?: number }).statusCode === 404) return;
+        throw toListError(error);
+      }
+      if (children.includes(`${prefix}_delta_log/`)) found.push(prefix);
+      else if (d < depth) next.push(...children);
+    });
+    level = next;
+  }
+  return found.map((p) => (p ? `${root.prefix}/${p.replace(/\/+$/, "")}` : root.prefix)).sort();
+}
+
+/** Runs fn over items, at most `limit` at a time. */
+export async function eachLimited<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) await fn(items[next++]!);
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
 
 /** The same credential pointed at another host (OneLake's blob endpoint for an abfss:// location). */

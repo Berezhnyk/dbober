@@ -214,6 +214,8 @@ export function projectById(id: string | null | undefined) {
 export async function loadAzure(connectionId: string, force = false) {
   const current = state.azure[connectionId];
   if (!force && current && !("error" in current)) return;
+  // Retrying after an error shows "Connecting…" again, so the retry is visible.
+  if (current && "error" in current) delete state.azure[connectionId];
   try {
     state.azure[connectionId] = await api.azure.resources(connectionId);
   } catch (error) {
@@ -227,6 +229,8 @@ export function isAzure(connectionId: string | null | undefined) {
 
 export async function loadDatabases(connectionId: string, force = false) {
   if (!force && Array.isArray(state.databases[connectionId])) return;
+  // Retrying after an error shows "Connecting…" again, so the retry is visible.
+  if (state.databases[connectionId] && !Array.isArray(state.databases[connectionId])) delete state.databases[connectionId];
   try {
     state.databases[connectionId] = await api.databases(connectionId);
   } catch (error) {
@@ -237,6 +241,7 @@ export async function loadDatabases(connectionId: string, force = false) {
 export async function loadTables(connectionId: string, database: string, force = false) {
   const key = `${connectionId}:${database}`;
   if (!force && Array.isArray(state.tables[key])) return;
+  if (state.tables[key] && !Array.isArray(state.tables[key])) delete state.tables[key];
   try {
     state.tables[key] = await api.tables(connectionId, database);
   } catch (error) {

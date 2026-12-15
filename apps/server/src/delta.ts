@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
 import { azureCliToken, type CliToken } from "./azure-cli.ts";
-import { createAzureLister, type AzureLister } from "./delta-azure.ts";
+import { createAzureLister, eachLimited, type AzureLister } from "./delta-azure.ts";
 import { DUCKDB_VERSION, duckPlatform, fetchExtensions, haveExtensions } from "./duckdb-extensions.ts";
 import { DbError, toJsonValue } from "./mysql.ts";
 import { firstKeyword, splitStatements, stripComments } from "./sql.ts";
@@ -286,11 +286,12 @@ export class DeltaService {
         const depth = Math.min(Math.max(options.depth ?? 2, 0), 3);
         const dirs = new Set<string>();
         let missing = 0;
-        for (let d = 0; d <= depth; d++) {
+        if (lake.azure) for (const dir of await lake.azure.findTables(location, depth)) dirs.add(dir);
+        for (let d = 0; d <= depth && !lake.azure; d++) {
           const pattern = `${location}/${"*/".repeat(d)}_delta_log/*`;
           let rows: unknown[][];
           try {
-            rows = (await (lake.azure?.glob ?? duckGlob(c))(pattern)).map((f) => [f]);
+            rows = (await duckGlob(c)(pattern)).map((f: string) => [f]);
           } catch (error) {
             // Data Lake Storage (and OneLake) answers 404 when the folder a pattern starts in is
             // missing, such as <location>/_delta_log for a folder of tables: no matches at that depth.
@@ -321,12 +322,19 @@ export class DeltaService {
       }
       // Drop views of tables that are gone.
       for (const [k, t] of lake.tables) if (!found.has(k)) await c.run(`DROP VIEW IF EXISTS ${ident(t.schema)}.${ident(t.name)}`);
-      for (const t of found.values()) {
-        await c.run(`CREATE OR REPLACE VIEW ${ident(t.schema)}.${ident(t.name)} AS SELECT * FROM delta_scan(${literal(t.path)})`);
-      }
     } finally {
       c.closeSync();
     }
+    // Each view reads its table's log to learn the columns; over the network that adds up, so a few
+    // tables are opened at a time.
+    await eachLimited([...found.values()], 6, async (t) => {
+      const vc = await lake.instance.connect();
+      try {
+        await vc.run(`CREATE OR REPLACE VIEW ${ident(t.schema)}.${ident(t.name)} AS SELECT * FROM delta_scan(${literal(t.path)})`);
+      } finally {
+        vc.closeSync();
+      }
+    });
     lake.tables = found;
     lake.discoveredAt = Date.now();
   }

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Merged into the app's Info.plist by Tauri. macOS asks before an app reaches devices on the local
+       network (a MySQL server on 192.168.x.x or 10.x.x.x); this is the text it shows. -->
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>DBober connects to the database servers you add, including ones on your local network.</string>
+</dict>
+</plist>
