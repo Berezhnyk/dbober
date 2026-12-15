@@ -74,6 +74,12 @@ interface Lake {
   expiresAt?: number;
   /** Lists Azure folders with the Azure SDK (DuckDB's listing fails on OneLake). */
   azure?: AzureLister;
+  /** Per table (schema.name key): its view being created in the background, failing with why. */
+  views: Map<string, Promise<void>>;
+  /** Tables whose view failed; the next discovery tries again. */
+  failedViews: Set<string>;
+  /** Skip creating views (a connection test only lists tables). */
+  listOnly?: boolean;
 }
 
 /** Lists the files matching a glob of literal and "*" segments. */
@@ -168,7 +174,7 @@ export class DeltaService {
   }
 
   /** Starts a DuckDB for the lake, signs in to its storage, fences it in and finds its tables. */
-  private async open(options: DeltaLakeOptions, secret: string | undefined): Promise<Lake> {
+  private async open(options: DeltaLakeOptions, secret: string | undefined, listOnly = false): Promise<Lake> {
     const { DuckDBInstance } = await duck();
     const location = this.checkLocation(options);
     const extensionDir = this.config.extensionDir;
@@ -196,7 +202,7 @@ export class DeltaService {
       } finally {
         c.closeSync();
       }
-      const lake: Lake = { instance, location, options, tables: new Map(), discoveredAt: 0, expiresAt: cli?.expiresAt };
+      const lake: Lake = { instance, location, options, tables: new Map(), discoveredAt: 0, expiresAt: cli?.expiresAt, views: new Map(), failedViews: new Set(), listOnly };
       if (options.storage === "azure") lake.azure = createAzureLister(options, location, secret, cli);
       await this.discover(lake);
       return lake;
@@ -325,18 +331,50 @@ export class DeltaService {
     } finally {
       c.closeSync();
     }
-    // Each view reads its table's log to learn the columns; over the network that adds up, so a few
-    // tables are opened at a time.
-    await eachLimited([...found.values()], 6, async (t) => {
-      const vc = await lake.instance.connect();
-      try {
-        await vc.run(`CREATE OR REPLACE VIEW ${ident(t.schema)}.${ident(t.name)} AS SELECT * FROM delta_scan(${literal(t.path)})`);
-      } finally {
-        vc.closeSync();
-      }
-    });
+    const previous = lake.tables;
     lake.tables = found;
     lake.discoveredAt = Date.now();
+    for (const k of [...lake.views.keys()]) if (!found.has(k)) lake.views.delete(k);
+    if (lake.listOnly) return;
+    // Each view reads its table's log to learn the columns, which over the network takes a moment per
+    // table. So the tables are listed right away, and views are made in the background, a few at a
+    // time; whatever needs a table waits for its view (see ready()).
+    const pending = [...found.entries()].filter(([k, t]) => previous.get(k)?.path !== t.path || !lake.views.has(k) || lake.failedViews.has(k));
+    const queue: Array<() => Promise<void>> = [];
+    for (const [k, t] of pending) {
+      let start!: () => Promise<void>;
+      const view = new Promise<void>((resolveView, rejectView) => {
+        start = async () => {
+          try {
+            const vc = await lake.instance.connect();
+            try {
+              await vc.run(`CREATE OR REPLACE VIEW ${ident(t.schema)}.${ident(t.name)} AS SELECT * FROM delta_scan(${literal(t.path)})`);
+            } finally {
+              vc.closeSync();
+            }
+            lake.failedViews.delete(k);
+            resolveView();
+          } catch (error) {
+            lake.failedViews.add(k);
+            rejectView(toDeltaError(error));
+          }
+        };
+      });
+      view.catch(() => undefined);
+      lake.views.set(k, view);
+      queue.push(start);
+    }
+    void eachLimited(queue, 6, (start) => start());
+  }
+
+  /** Waits for the views a statement needs: one table's, or (no table given) all of them. */
+  private async ready(lake: Lake, schema?: string, table?: string): Promise<void> {
+    if (schema !== undefined && table !== undefined) {
+      await lake.views.get(key(schema, table));
+      return;
+    }
+    // A failed view only fails statements that use it, so wait for all and ignore failures here.
+    await Promise.all([...lake.views.values()].map((v) => v.catch(() => undefined)));
   }
 
   private async withConnection<T>(id: string, fn: (c: DuckDBConnection, lake: Lake) => Promise<T>): Promise<T> {
@@ -351,10 +389,11 @@ export class DeltaService {
     }
   }
 
-  private async lakeTable(id: string, schema: string, table: string): Promise<{ lake: Lake; table: LakeTable }> {
+  private async lakeTable(id: string, schema: string, table: string, needsView = true): Promise<{ lake: Lake; table: LakeTable }> {
     const lake = await this.lake(id);
     const t = lake.tables.get(key(schema, table));
     if (!t) throw new DbError(`Table ${schema}.${table} not found`, { status: 404, code: "not_found" });
+    if (needsView) await this.ready(lake, schema, table);
     return { lake, table: t };
   }
 
@@ -364,7 +403,7 @@ export class DeltaService {
     if (!input.delta) throw new DbError("Missing Delta Lake settings.");
     const secret = input.password ?? (savedId ? this.store.getPassword(savedId) : undefined);
     const started = performance.now();
-    const lake = await this.open(input.delta, secret);
+    const lake = await this.open(input.delta, secret, true);
     try {
       const latencyMs = Math.round(performance.now() - started);
       const n = lake.tables.size;
@@ -441,7 +480,8 @@ export class DeltaService {
   /** Delta has no foreign keys: tables and columns only. */
   async relations(id: string, schema: string): Promise<Relations> {
     const tables = (await this.tables(id, schema)).map((t) => t.name);
-    return this.withConnection(id, async (c) => {
+    return this.withConnection(id, async (c, lake) => {
+      await this.ready(lake);
       const out: Relations["tables"] = [];
       for (const name of tables) {
         try {
@@ -457,7 +497,7 @@ export class DeltaService {
 
   /** The table's commits, newest first. `before` pages to older ones. */
   async history(id: string, schema: string, table: string, options: { limit?: number; before?: number } = {}): Promise<DeltaHistory> {
-    const { lake, table: t } = await this.lakeTable(id, schema, table);
+    const { lake, table: t } = await this.lakeTable(id, schema, table, false);
     const limit = Math.min(Math.max(options.limit ?? 50, 1), 500);
     return this.withConnection(id, async (c) => {
       const log = await logFiles(lake.azure?.glob ?? duckGlob(c), t.path);
@@ -478,6 +518,7 @@ export class DeltaService {
     const conn = this.connection(id);
     const started = performance.now();
     return this.withConnection(id, async (c, lake) => {
+      await this.ready(lake);
       if (options.database) {
         if (![...lake.tables.values()].some((t) => t.schema === options.database)) throw new DbError(`There is no schema "${options.database}" in this lake.`, { code: "not_found" });
         await c.run(`USE ${ident(options.database)}`);
