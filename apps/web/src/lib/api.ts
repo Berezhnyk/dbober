@@ -10,6 +10,7 @@ import type {
   ConnectionInput,
   ConnectionTestResult,
   ConversationMeta,
+  DeltaHistory,
   ModelProblem,
   ModelVersion,
   ModelVersionSummary,
@@ -125,6 +126,8 @@ export const api = {
   history: (id: string, search = "") => request<HistoryEntry[]>("GET", `${base(id)}/history?search=${enc(search)}`),
   clearHistory: (id: string) => request<void>("DELETE", `${base(id)}/history`),
 
+  deltaHistory: (id: string, db: string, table: string, before?: number) =>
+    request<DeltaHistory>("GET", `${base(id, db)}/tables/${enc(table)}/delta-history?limit=50${before != null ? `&before=${before}` : ""}`),
   rows: (id: string, db: string, table: string, q: RowsQuery) => request<RowsPage>("POST", `${base(id, db)}/tables/${enc(table)}/rows`, q),
   previewChanges: (id: string, db: string, table: string, changes: RowChange[]) =>
     request<{ statements: string[] }>("POST", `${base(id, db)}/tables/${enc(table)}/changes/preview`, { changes }),

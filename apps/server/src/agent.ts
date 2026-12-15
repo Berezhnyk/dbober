@@ -16,14 +16,15 @@ import { createAzureTools } from "./agent-azure.ts";
 import { connectionAccessHook } from "./assistant-access.ts";
 import type { PasswordAuth } from "./auth.ts";
 import type { AzureStorageService } from "./azure.ts";
-import { DbError, toDbError, type MySqlService } from "./mysql.ts";
+import type { SqlEngines } from "./engines.ts";
+import { DbError, toDbError } from "./mysql.ts";
 import { firstKeyword, isReadOnly, splitStatements, statementKind, stripComments } from "./sql.ts";
 import type { Store } from "./store.ts";
 import type { ResultSet } from "./types.ts";
 
 export interface AgentDeps {
   store: Store;
-  db: MySqlService;
+  db: SqlEngines;
   azure: AzureStorageService;
   auth: PasswordAuth;
   dataDir: string;
@@ -36,7 +37,7 @@ export interface AgentDeps {
 
 const USER: AgentUser = { id: "local", name: "You", roles: ["admin"] };
 
-const SYSTEM_PROMPT = `You are DBober's database assistant. DBober is a web client for MySQL databases and Azure Storage accounts. The person you talk to is a developer or DBA working with their own data.
+const SYSTEM_PROMPT = `You are DBober's database assistant. DBober is a web client for MySQL databases, Delta Lake tables and Azure Storage accounts. The person you talk to is a developer or DBA working with their own data.
 
 How to work:
 - Saved connections are identified by id. Start with list_connections when you do not know which one is meant; the screen context usually tells you the connection and database the person has open.
@@ -46,6 +47,12 @@ How to work:
 - When the person wants a query to keep or tweak, call open_in_editor so it lands in a new editor tab.
 - Explaining slow queries: run EXPLAIN (or EXPLAIN ANALYZE for a SELECT), look at the indexes with describe_table, and suggest concrete index or query changes.
 - Never ask for or reveal passwords. Write MySQL 8 SQL and quote identifiers with backticks when needed.
+
+Delta Lake connections (type "delta" in list_connections) are read-only lakes queried with DuckDB SQL:
+- Each Delta table is a view named schema.table; the schema is "main" for tables right under the lake's location, otherwise its top folder. list_databases lists the schemas, list_tables the tables.
+- Write DuckDB SQL, not MySQL: double quotes for identifiers, date_trunc / strftime for dates, ILIKE, GROUP BY ALL, SUMMARIZE table for a quick profile. Only SELECT, DESCRIBE, SHOW and EXPLAIN run; execute_statement is refused.
+- describe_table shows the Delta version, partition columns and the table path. delta_history lists the commits (version, time, operation, metrics). To read an older state, query FROM delta_scan('<path>', version => N) or delta_scan('<path>', timestamp => TIMESTAMPTZ '2026-01-01 00:00:00+00').
+- Filter on partition columns when you can: Delta skips whole files for them.
 
 Azure Storage connections (type "azure-storage" in list_connections) have no SQL:
 - Start with list_storage to see the account's tables, blob containers and queues.
@@ -57,6 +64,17 @@ Azure Storage connections (type "azure-storage" in list_connections) have no SQL
 /** DBober's database tools and the hook that keeps read-only connections read-only. */
 export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }: Pick<AgentDeps, "store" | "db" | "azure" | "agentMaxRows" | "queryTimeoutMs">) {
   const connectionName = (id: string) => db.connection(id).name;
+  const isDelta = (id: string) => db.delta.isDelta(id);
+  const errorText = (id: string, error: unknown) => {
+    const e = toDbError(error);
+    let delta = false;
+    try {
+      delta = isDelta(id);
+    } catch {
+      /* unknown connection */
+    }
+    return `${delta ? "DuckDB (Delta Lake)" : "MySQL"} error${e.code ? ` ${e.code}` : ""}: ${e.message}`;
+  };
 
   const connectionArgs = {
     connection_id: Type.String({ description: "Id of a saved connection, from list_connections or the screen context." }),
@@ -65,7 +83,7 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
   const listConnections = defineTool({
     name: "list_connections",
     label: "List connections",
-    description: "List the saved connections: id, type (mysql or azure-storage), name, host or storage account, default database and whether the connection is read-only. Passwords and keys are never included.",
+    description: "List the saved connections: id, type (mysql, delta or azure-storage), name, host, lake location or storage account, default database and whether the connection is read-only. Passwords and keys are never included.",
     readOnly: true,
     parameters: Type.Object({}),
     execute: () => {
@@ -75,8 +93,8 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
         id: c.id,
         type: c.kind,
         name: c.name,
-        host: c.kind === "azure-storage" ? (c.azure?.accountName ?? "from connection string") : `${c.host}:${c.port}`,
-        user: c.kind === "azure-storage" ? "" : c.user,
+        host: c.kind === "azure-storage" ? (c.azure?.accountName ?? "from connection string") : c.kind === "delta" ? (c.delta?.location ?? "") : `${c.host}:${c.port}`,
+        user: c.kind === "mysql" ? c.user : "",
         database: c.database ?? "",
         read_only: c.readOnly ? "yes" : "no",
       }));
@@ -89,7 +107,7 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
               title: "Connections",
               columns: [
                 { key: "name", label: "Name" },
-                { key: "type", label: "Type", format: "badge", tones: { mysql: "neutral", "azure-storage": "info" } },
+                { key: "type", label: "Type", format: "badge", tones: { mysql: "neutral", "azure-storage": "info", delta: "success" } },
                 { key: "host", label: "Host / account" },
                 { key: "user", label: "User" },
                 { key: "database", label: "Database" },
@@ -161,6 +179,16 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
         ...(t.foreignKeys.length ? t.foreignKeys.map((f) => `- ${f.name}: (${f.columns.join(", ")}) -> ${f.refTable}(${f.refColumns.join(", ")}) on delete ${f.onDelete}`) : ["- none"]),
         "Referenced by:",
         ...(t.referencedBy.length ? t.referencedBy.map((f) => `- ${f.table}(${f.columns.join(", ")}) via ${f.name}`) : ["- none"]),
+        ...(t.delta
+          ? [
+              "Delta table:",
+              `- path ${t.delta.path}`,
+              `- version ${t.delta.version ?? "?"}, ${t.delta.files ?? "?"} files, last commit ${t.delta.lastCommitAt ?? "?"}`,
+              `- partitioned by ${t.delta.partitionColumns.join(", ") || "nothing"}`,
+              `- protocol reader ${t.delta.minReaderVersion ?? "?"} / writer ${t.delta.minWriterVersion ?? "?"}${t.delta.readerFeatures.length ? `, features ${[...new Set([...t.delta.readerFeatures, ...t.delta.writerFeatures])].join(", ")}` : ""}`,
+              ...Object.entries(t.delta.properties).map(([k, v]) => `- ${k} = ${v}`),
+            ]
+          : []),
       ];
       return {
         text: lines.join("\n"),
@@ -209,7 +237,8 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
     execute: async ({ connection_id, database, sql }, ctx) => {
       const statements = splitStatements(sql);
       if (statements.length !== 1) return { text: "Send exactly one statement per call.", isError: true };
-      if (!isReadOnly(sql)) return { text: "That statement changes data or schema. Use execute_statement for it.", isError: true };
+      // Delta Lake connections check statements themselves (DuckDB SQL), and only ever read.
+      if (!isDelta(connection_id) && !isReadOnly(sql)) return { text: "That statement changes data or schema. Use execute_statement for it.", isError: true };
       ctx.progress("Running…");
       try {
         const result = await db.run(connection_id, sql, { database, maxRows: agentMaxRows, readOnly: true, timeoutMs: queryTimeoutMs });
@@ -217,8 +246,7 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
         const set = result.results[0] ?? {};
         return { text: summarize(set, result.durationMs), ui: resultTable(set, sql) };
       } catch (error) {
-        const e = toDbError(error);
-        return { text: `MySQL error${e.code ? ` ${e.code}` : ""}: ${e.message}`, isError: true };
+        return { text: errorText(connection_id, error), isError: true };
       }
     },
   });
@@ -263,9 +291,47 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
           ui: set.fields ? resultTable(set, sql) : [ui.alert("success", text), ui.actions([{ label: "Refresh the schema", kind: "event", event: "refresh-schema", payload: { connectionId: connection_id, database } }])],
         };
       } catch (error) {
-        const e = toDbError(error);
-        return { text: `MySQL error${e.code ? ` ${e.code}` : ""}: ${e.message}`, isError: true };
+        return { text: errorText(connection_id, error), isError: true };
       }
+    },
+  });
+
+  const deltaHistory = defineTool({
+    name: "delta_history",
+    label: "Read Delta history",
+    description: "The commits of a Delta Lake table, newest first: version, time, operation (WRITE, MERGE, DELETE, OPTIMIZE, ...), its parameters and metrics such as rows written or removed.",
+    readOnly: true,
+    parameters: Type.Object({
+      ...connectionArgs,
+      database: Type.String({ description: 'The schema, "main" for tables right under the lake.' }),
+      table: Type.String(),
+      limit: Type.Optional(Type.Number({ description: "Commits to read, default 20." })),
+    }),
+    execute: async ({ connection_id, database, table, limit }) => {
+      if (!isDelta(connection_id)) return { text: "delta_history only works on Delta Lake connections.", isError: true };
+      const h = await db.delta.history(connection_id, database, table, { limit: limit ?? 20 });
+      const rows = h.commits.map((c) => ({
+        version: c.version,
+        timestamp: c.timestamp ?? "",
+        operation: c.operation ?? "",
+        metrics: Object.entries(c.metrics)
+          .map(([k, v]) => `${k}=${String(v)}`)
+          .join(", "),
+        parameters: JSON.stringify(c.parameters),
+      }));
+      return {
+        text: rows.map((r) => `v${r.version} ${r.timestamp} ${r.operation} ${r.parameters} ${r.metrics}`).join("\n") + (h.more ? "\nOlder commits exist." : ""),
+        ui: ui.table({
+          title: `History of ${database}.${table}`,
+          columns: [
+            { key: "version", label: "Version", format: "integer", align: "right" },
+            { key: "timestamp", label: "Time" },
+            { key: "operation", label: "Operation", format: "badge" },
+            { key: "metrics", label: "Metrics" },
+          ],
+          rows,
+        }),
+      };
     },
   });
 
@@ -307,7 +373,7 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
 
   const azureTools = createAzureTools({ azure, agentMaxRows });
   return {
-    tools: [listConnections, listDatabases, listTables, describeTable, getRelations, runQuery, executeStatement, openInEditor, ...azureTools.tools],
+    tools: [listConnections, listDatabases, listTables, describeTable, getRelations, runQuery, executeStatement, deltaHistory, openInEditor, ...azureTools.tools],
     hooks: [connectionAccessHook(store), readOnlyGuard, ...azureTools.hooks],
   };
 }

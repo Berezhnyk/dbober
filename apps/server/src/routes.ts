@@ -1,12 +1,16 @@
 import { Readable } from "node:stream";
 import { Hono, type Context } from "hono";
 import type { AzureStorageService } from "./azure.ts";
-import { DbError, errorBody, toDbError, type MySqlService } from "./mysql.ts";
+import type { SqlEngines } from "./engines.ts";
+import { DbError, errorBody, toDbError } from "./mysql.ts";
 import type { Store } from "./store.ts";
 import type {
   AzureAuth,
   ConnectionColor,
   ConnectionInput,
+  DeltaAuth,
+  DeltaStorage,
+  DeltaTableRef,
   EntityChange,
   EntityQuery,
   EntraMethod,
@@ -19,7 +23,7 @@ const COLORS: ConnectionColor[] = ["none", "green", "blue", "violet", "amber", "
 
 export interface ApiDeps {
   store: Store;
-  db: MySqlService;
+  db: SqlEngines;
   azure: AzureStorageService;
   maxRows: number;
   queryTimeoutMs: number;
@@ -162,6 +166,18 @@ export function createApi({ store, db, azure, maxRows, queryTimeoutMs }: ApiDeps
     return c.json(result);
   });
 
+  // Delta Lake --------------------------------------------------------------------
+
+  api.get(`${tablePath}/delta-history`, async (c) => {
+    const before = c.req.query("before");
+    return c.json(
+      await db.delta.history(c.req.param("id"), c.req.param("db"), c.req.param("table"), {
+        limit: Number(c.req.query("limit") ?? 50),
+        before: before === undefined ? undefined : Number(before),
+      }),
+    );
+  });
+
   // Azure Storage -----------------------------------------------------------------
 
   const az = "/connections/:id/azure";
@@ -284,12 +300,95 @@ function logStatements(store: Store, connectionId: string, database: string, sta
   for (const sql of statements) store.addHistory({ connectionId, database, sql, durationMs: null, rows: null, error: null });
 }
 
+const DELTA_STORAGE: DeltaStorage[] = ["local", "s3", "azure", "gcs"];
+const DELTA_AUTH: Record<DeltaStorage, DeltaAuth[]> = {
+  local: ["none"],
+  s3: ["keys", "anonymous"],
+  azure: ["connectionString", "accountKey", "servicePrincipal", "credentialChain", "anonymous"],
+  gcs: ["hmac"],
+};
+const DELTA_SCHEMES: Record<Exclude<DeltaStorage, "local">, RegExp> = {
+  s3: /^s3:\/\/[^/]+/i,
+  gcs: /^(gs|gcs):\/\/[^/]+/i,
+  azure: /^(az|azure|abfss):\/\/[^/]+/i,
+};
+
+function parseDeltaConnection(v: Record<string, unknown>): ConnectionInput {
+  const d = (v.delta ?? {}) as Record<string, unknown>;
+  const text = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : undefined);
+  const storage = d.storage as DeltaStorage;
+  if (!DELTA_STORAGE.includes(storage)) throw new DbError("Choose where the lake is stored.");
+  const location = text(d.location);
+  if (!location) throw new DbError(storage === "local" ? "Enter the lake's folder." : "Enter the lake's location.");
+  if (storage !== "local" && !DELTA_SCHEMES[storage].test(location)) {
+    const example = { s3: "s3://bucket/path", gcs: "gs://bucket/path", azure: "abfss://container@account.dfs.core.windows.net/path or az://container/path" }[storage];
+    throw new DbError(`The location looks like ${example}.`);
+  }
+  if (storage === "local" && /^[a-z][a-z0-9+.-]*:\/\//i.test(location)) throw new DbError("A local lake is a folder path, such as /lake or C:\\lake.");
+  const auth = (DELTA_AUTH[storage].includes(d.auth as DeltaAuth) ? d.auth : DELTA_AUTH[storage][0]) as DeltaAuth;
+  const depth = d.depth === undefined ? 2 : Number(d.depth);
+  if (!Number.isInteger(depth) || depth < 0 || depth > 3) throw new DbError("The search depth is 0 to 3 folder levels.");
+  const tables: DeltaTableRef[] = [];
+  for (const raw of Array.isArray(d.tables) ? (d.tables as Record<string, unknown>[]) : []) {
+    const name = text(raw?.name);
+    const path = text(raw?.path);
+    if (!name && !path) continue;
+    if (!name || !path) throw new DbError("Each listed table needs a name and a path.");
+    const schema = text(raw.schema);
+    tables.push({ name, path, ...(schema ? { schema } : {}) });
+  }
+  const discover = d.discover === undefined ? true : Boolean(d.discover);
+  if (!discover && !tables.length) throw new DbError("Turn on table discovery or list at least one table.");
+  const endpoint = text(d.endpoint)?.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  const name = String(v.name ?? "").trim() || location.replace(/\/+$/, "").split(/[/\\]/).filter(Boolean).at(-1) || "";
+  if (!name) throw new DbError("Give the connection a name.");
+  const accountName = text(d.accountName);
+  return {
+    kind: "delta",
+    name,
+    host: "",
+    port: 0,
+    user: "",
+    password: v.password === undefined || v.password === null ? undefined : String(v.password),
+    color: COLORS.includes(v.color as ConnectionColor) ? (v.color as ConnectionColor) : "none",
+    // Delta Lake connections only read.
+    readOnly: true,
+    assistant: v.assistant === undefined ? true : Boolean(v.assistant),
+    ssl: { enabled: false },
+    delta: {
+      storage,
+      location,
+      discover,
+      depth,
+      ...(tables.length ? { tables } : {}),
+      auth,
+      ...(storage === "s3"
+        ? {
+            region: text(d.region),
+            endpoint,
+            urlStyle: d.urlStyle === "path" ? ("path" as const) : d.urlStyle === "vhost" ? ("vhost" as const) : undefined,
+            useSsl: d.useSsl === false ? false : undefined,
+            keyId: auth === "keys" ? text(d.keyId) : undefined,
+          }
+        : {}),
+      ...(storage === "gcs" ? { keyId: text(d.keyId) } : {}),
+      ...(storage === "azure"
+        ? {
+            accountName,
+            ...(auth === "servicePrincipal" ? { tenantId: text(d.tenantId), clientId: text(d.clientId) } : {}),
+          }
+        : {}),
+    },
+  };
+}
+
 const AZURE_AUTH: AzureAuth[] = ["connectionString", "accountKey", "sas", "entra"];
 const ENTRA_METHODS: EntraMethod[] = ["default", "clientSecret", "managedIdentity"];
 
 export function parseConnection(value: unknown): ConnectionInput {
   const v = (value ?? {}) as Record<string, unknown>;
   if (v.kind === "azure-storage") return parseAzureConnection(v);
+  if (v.kind === "delta") return parseDeltaConnection(v);
   const name = String(v.name ?? "").trim();
   const host = String(v.host ?? "").trim();
   const user = String(v.user ?? "").trim();

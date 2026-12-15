@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { SecretBox } from "./crypto.ts";
 import type {
   AzureStorageOptions,
+  DeltaLakeOptions,
   Connection,
   ConnectionInput,
   ConversationMeta,
@@ -170,6 +171,7 @@ export class Store {
     const columns = new Set((this.db.prepare("PRAGMA table_info(connections)").all() as Row[]).map((r) => String(r.name)));
     if (!columns.has("kind")) this.db.exec("ALTER TABLE connections ADD COLUMN kind TEXT NOT NULL DEFAULT 'mysql'");
     if (!columns.has("azure")) this.db.exec("ALTER TABLE connections ADD COLUMN azure TEXT");
+    if (!columns.has("delta")) this.db.exec("ALTER TABLE connections ADD COLUMN delta TEXT");
     if (!columns.has("assistant")) this.db.exec("ALTER TABLE connections ADD COLUMN assistant INTEGER NOT NULL DEFAULT 1");
   }
 
@@ -222,8 +224,8 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -239,6 +241,7 @@ export class Store {
         input.assistant === false ? 0 : 1,
         JSON.stringify(input.ssl ?? { enabled: false }),
         input.azure ? JSON.stringify(input.azure) : null,
+        input.delta ? JSON.stringify(input.delta) : null,
         now,
         now,
       );
@@ -250,7 +253,7 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `UPDATE connections SET name = ?, host = ?, port = ?, user = ?, database = ?, color = ?, read_only = ?, assistant = ?, ssl = ?, azure = ?, updated_at = ?
+        `UPDATE connections SET name = ?, host = ?, port = ?, user = ?, database = ?, color = ?, read_only = ?, assistant = ?, ssl = ?, azure = ?, delta = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -264,6 +267,7 @@ export class Store {
         input.assistant === false ? 0 : 1,
         JSON.stringify(input.ssl ?? { enabled: false }),
         input.azure ? JSON.stringify(input.azure) : null,
+        input.delta ? JSON.stringify(input.delta) : null,
         now,
         id,
       );
@@ -281,8 +285,8 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, created_at, updated_at)
-         SELECT ?, kind, ?, host, port, user, password, database, color, read_only, assistant, ssl, azure, ?, ? FROM connections WHERE id = ?`,
+        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, created_at, updated_at)
+         SELECT ?, kind, ?, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, ?, ? FROM connections WHERE id = ?`,
       )
       .run(copyId, name?.trim() || this.copyName("connections", source.name), now, now, id);
     return this.getConnection(copyId);
@@ -715,7 +719,7 @@ export class Store {
 function toConnection(r: Row): Connection {
   return {
     id: String(r.id),
-    kind: r.kind === "azure-storage" ? "azure-storage" : "mysql",
+    kind: r.kind === "azure-storage" || r.kind === "delta" ? r.kind : "mysql",
     name: String(r.name),
     host: String(r.host),
     port: Number(r.port),
@@ -727,6 +731,7 @@ function toConnection(r: Row): Connection {
     assistant: r.assistant === undefined || r.assistant === null || Number(r.assistant) === 1,
     ssl: JSON.parse(String(r.ssl ?? '{"enabled":false}')) as SslOptions,
     ...(r.azure ? { azure: JSON.parse(String(r.azure)) as AzureStorageOptions } : {}),
+    ...(r.delta ? { delta: JSON.parse(String(r.delta)) as DeltaLakeOptions } : {}),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };

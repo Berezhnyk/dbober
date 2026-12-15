@@ -4,6 +4,7 @@
  *   and shop-report.json.
  * - "Sensor fleet": a connection to Azurite, demo/projects/fleet-model.yaml, fleet-knowledge.json and fleet-report.json
  *   (skipped when DEMO_AZURITE_HOST is set to "none").
+ * - "Shop lake": a Delta Lake connection to demo/delta/shop (skipped when DEMO_DELTA_LAKE is "none").
  * Run by the `demo-seed` service of the compose demo profile, or locally:
  *   node scripts/seed-demo-project.ts
  *   DBOBER_URL=http://localhost:8080 DEMO_MYSQL_HOST=127.0.0.1 DEMO_MYSQL_PORT=3307 DEMO_AZURITE_HOST=127.0.0.1 node scripts/seed-demo-project.ts
@@ -122,4 +123,14 @@ if (azuriteHost !== "none") {
     { description: "Sensors in three cities, read from Azure Table storage (Azurite).", color: "violet", connections: [{ connectionId: connection.id, alias: "iot", database: null }] },
     { model: "fleet-model.yaml", knowledge: "fleet-knowledge.json", report: "fleet-report.json" },
   );
+}
+
+// A Delta Lake connection to the sample lake baked into the image (or this checkout's demo/delta/shop).
+const lake = env.DEMO_DELTA_LAKE || [fileURLToPath(new URL("../../../demo/delta/shop", import.meta.url)), "/app/demo/delta/shop"].find((d) => existsSync(d));
+if (lake && lake !== "none") {
+  if (connections.some((c) => c.name === "Shop lake")) console.log(`"Shop lake" already exists; nothing to do.`);
+  else {
+    await call("POST", "/connections", { kind: "delta", name: "Shop lake", color: "green", delta: { storage: "local", location: lake } });
+    console.log(`Created the Delta Lake connection "Shop lake" (${lake}).`);
+  }
 }

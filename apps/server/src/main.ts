@@ -12,24 +12,37 @@ import { AzureStorageService } from "./azure.ts";
 import { PasswordAuth } from "./auth.ts";
 import { config } from "./config.ts";
 import { SecretBox } from "./crypto.ts";
-import { MySqlService } from "./mysql.ts";
+import { DeltaService } from "./delta.ts";
+import { SqlEngines } from "./engines.ts";
 import { KnowledgeService } from "./knowledge.ts";
 import { ProjectService } from "./projects.ts";
 import { createBackupApi } from "./backup.ts";
-import { createDesktopApi, exitWithParent, keyFromBase64, readFirstLine } from "./desktop.ts";
+import { addLoginShellPath, createDesktopApi, exitWithParent, keyFromBase64, readFirstLine } from "./desktop.ts";
 import { createApi } from "./routes.ts";
 import { createProjectsApi } from "./routes-projects.ts";
 import { CONTENT_SECURITY_POLICY, LoginLimiter, requestGuard } from "./security.ts";
 import { Store } from "./store.ts";
 import type { AppInfo } from "./types.ts";
 
-const VERSION = "0.3.1";
+if (config.desktop) addLoginShellPath();
+
+const VERSION = "0.4.0";
 
 // In the desktop app the key comes from the OS keychain through the shell; otherwise from
 // DBOBER_SECRET or the secret.key file in the data folder.
 const box = config.keyFromStdin ? new SecretBox(keyFromBase64(await readFirstLine())) : SecretBox.fromDataDir(config.dataDir, config.secret);
 const store = new Store(config.dataDir, box);
-const db = new MySqlService(store);
+const delta = new DeltaService(store, {
+  extensionDir: config.duckdbExtensions,
+  download: config.duckdbDownload,
+  dataDir: config.dataDir,
+  localRoots: config.deltaLocalRoots,
+  memoryLimit: config.duckdbMemoryLimit,
+  threads: config.duckdbThreads,
+  inDocker: config.inDocker,
+  azureChain: config.azureCredentialChain,
+});
+const db = new SqlEngines(store, delta);
 const azure = new AzureStorageService(store);
 db.inDocker = config.inDocker;
 const auth = new PasswordAuth({

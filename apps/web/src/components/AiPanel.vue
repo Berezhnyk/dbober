@@ -31,10 +31,17 @@ const context = computed(() => {
     if (tab.kind === "azure-queue") lines.push(`Open: the queue "${tab.table}"`);
     return lines.join("\n");
   }
-  const lines = [
-    `Connection: ${conn?.name ?? "unknown"} (connection_id ${tab.connectionId}, ${conn?.host}:${conn?.port}${conn?.readOnly ? ", read-only" : ""})`,
-    tab.database ? `Database: ${tab.database}` : "No database selected",
-  ];
+  const lines =
+    conn?.kind === "delta"
+      ? [
+          `Delta Lake connection: ${conn.name} (connection_id ${tab.connectionId}, lake ${conn.delta?.location ?? "?"}, read-only, DuckDB SQL)`,
+          tab.database ? `Schema: ${tab.database}` : "No schema selected",
+          ...(tab.asOf ? [`Viewing the table as of ${tab.asOf.version != null ? `version ${tab.asOf.version}` : tab.asOf.timestamp}`] : []),
+        ]
+      : [
+          `Connection: ${conn?.name ?? "unknown"} (connection_id ${tab.connectionId}, ${conn?.host}:${conn?.port}${conn?.readOnly ? ", read-only" : ""})`,
+          tab.database ? `Database: ${tab.database}` : "No database selected",
+        ];
   if (tab.kind === "table") lines.push(`Open table: ${tab.table} (${tab.view ?? "data"} view)`);
   if (tab.kind === "relations") lines.push("Open: the relations diagram of this database");
   if (tab.kind === "query" && tab.sql?.trim()) lines.push(`SQL in the editor:\n${tab.sql.slice(0, 4000)}`);

@@ -1,7 +1,7 @@
 import { aggregate, describeAzureQuery, fillODataParams, neededProperties } from "./azure-aggregate.ts";
 import type { AzureStorageService } from "./azure.ts";
 import { DbError, type MySqlService } from "./mysql.ts";
-import { fillParams, normalizeSpec, type SpecConnection } from "./reports.ts";
+import { fillParams, normalizeSpec, type SpecConnection, type SqlDialect } from "./reports.ts";
 import { draftConcepts, enumValues } from "./ontology.ts";
 import { checkAgainstSchema, draftModel, parseModel, splitTable, type AzureTableSample, type SemanticModel } from "./semantic.ts";
 import { isReadOnly, splitStatements } from "./sql.ts";
@@ -36,6 +36,12 @@ export class ProjectService {
     return this.store.getConnection(pc.connectionId)?.kind ?? "mysql";
   }
 
+  /** How SQL literals are written for a project connection (by alias or id). */
+  dialect(project: Project, ref: string): SqlDialect {
+    const pc = project.connections.find((c) => c.alias === ref || c.connectionId === ref);
+    return pc && this.kindOf(pc) === "delta" ? "duckdb" : "mysql";
+  }
+
   /** The project's connections with their kinds, for checking models and report specs. */
   specConnections(project: Project): SpecConnection[] {
     return project.connections.map((c) => ({ alias: c.alias, kind: this.kindOf(c) }));
@@ -64,7 +70,7 @@ export class ProjectService {
         if (!alias) alias = "db";
         if (aliases.has(alias)) throw new DbError(`The alias "${alias}" is used twice. Each connection in a project needs its own alias.`, { status: 400 });
         aliases.add(alias);
-        const database = typeof raw.database === "string" && raw.database.trim() ? raw.database.trim() : null;
+        const database = typeof raw.database === "string" && raw.database.trim() ? raw.database.trim() : conn.kind === "delta" ? "main" : null;
         connections.push({ connectionId, alias, database });
       }
     }
@@ -97,9 +103,9 @@ export class ProjectService {
   async query(project: Project, q: ReportQuery, options: { maxRows?: number } = {}): Promise<WidgetData> {
     const pc = this.resolve(project, q.connection);
     if (this.kindOf(pc) === "azure-storage") return this.azureQuery(pc, q, options.maxRows ?? this.maxRows);
-    if (!q.sql) throw new DbError(`"${pc.alias}" is a MySQL connection: send sql.`, { status: 400 });
+    if (!q.sql) throw new DbError(`"${pc.alias}" is a ${this.kindOf(pc) === "delta" ? "Delta Lake" : "MySQL"} connection: send sql.`, { status: 400 });
     if (splitStatements(q.sql).length !== 1) throw new DbError("Send exactly one statement.", { status: 400 });
-    if (!isReadOnly(q.sql)) throw new DbError("Only read-only statements (SELECT, WITH, SHOW) can run here.", { status: 403, code: "read_only" });
+    if (this.kindOf(pc) !== "delta" && !isReadOnly(q.sql)) throw new DbError("Only read-only statements (SELECT, WITH, SHOW) can run here.", { status: 403, code: "read_only" });
     const result = await this.db.run(pc.connectionId, q.sql, {
       database: q.database ?? pc.database ?? undefined,
       maxRows: options.maxRows ?? this.maxRows,
@@ -152,7 +158,7 @@ export class ProjectService {
     const widget = spec.widgets.find((w) => w.id === widgetId);
     if (!widget) throw new DbError("Widget not found", { status: 404 });
     if (!widget.query) return { fields: [], rows: [], truncated: false, durationMs: 0, sql: "" };
-    return this.query(project, fillQueryParams(widget.query, spec, values), { maxRows: widget.type === "table" ? Math.min(this.maxRows, 5000) : 1000 });
+    return this.query(project, fillQueryParams(widget.query, spec, values, this.dialect(project, widget.query.connection)), { maxRows: widget.type === "table" ? Math.min(this.maxRows, 5000) : 1000 });
   }
 
   spec(project: Project, input: unknown): ReportSpec {
@@ -236,7 +242,8 @@ export class ProjectService {
         }
         continue;
       }
-      const databases = pc.database ? [pc.database] : [];
+      // A Delta Lake's schemas are its top folders: describe them all.
+      const databases = this.kindOf(pc) === "delta" ? await this.db.databases(pc.connectionId) : pc.database ? [pc.database] : [];
       if (!databases.length) throw new DbError(`Pick a default database for "${pc.alias}" first, so DBober knows which tables to describe.`, { status: 400 });
       for (const database of databases) sources.push({ connection: pc, relations: await this.db.relations(pc.connectionId, database) });
     }
@@ -255,11 +262,11 @@ export function slug(text: string): string {
 }
 
 /** Fills report parameters into a widget query: escaped SQL literals, or OData literals for Azure filters. */
-export function fillQueryParams(q: ReportQuery, spec: ReportSpec, values: Record<string, unknown>): ReportQuery {
+export function fillQueryParams(q: ReportQuery, spec: ReportSpec, values: Record<string, unknown>, dialect: SqlDialect = "mysql"): ReportQuery {
   const params = spec.params ?? [];
   return {
     ...q,
-    ...(q.sql ? { sql: fillParams(q.sql, params, values) } : {}),
+    ...(q.sql ? { sql: fillParams(q.sql, params, values, dialect) } : {}),
     ...(q.filter ? { filter: fillODataParams(q.filter, params, values) } : {}),
   };
 }

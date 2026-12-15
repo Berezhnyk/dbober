@@ -15,7 +15,8 @@ import { createDbTools } from "../src/agent.ts";
 import { parseProperties } from "../src/agent-azure.ts";
 import { AzureStorageService, azuriteConnectionString, decode, toSdkEntity } from "../src/azure.ts";
 import { SecretBox } from "../src/crypto.ts";
-import { MySqlService } from "../src/mysql.ts";
+import { DeltaService } from "../src/delta.ts";
+import { SqlEngines } from "../src/engines.ts";
 import { parseConnection } from "../src/routes.ts";
 import { Store } from "../src/store.ts";
 
@@ -104,7 +105,7 @@ describe("Azure Storage (Azurite)", { skip: host ? false : "set DBOBER_TEST_AZUR
   const base = { kind: "azure-storage" as const, host: "", port: 0, user: "", password: azuriteConnectionString(host), color: "none" as const, ssl: { enabled: false }, azure: { auth: "connectionString" as const } };
   const rw = store.createConnection({ ...base, name: "rw", readOnly: false });
   const ro = store.createConnection({ ...base, name: "ro", readOnly: true });
-  const { tools, hooks } = createDbTools({ store, db: new MySqlService(store), azure, agentMaxRows: 50, queryTimeoutMs: 10_000 });
+  const { tools, hooks } = createDbTools({ store, db: new SqlEngines(store, new DeltaService(store, { extensionDir: "", dataDir: tmpdir(), localRoots: "off", memoryLimit: "256MB", threads: 1 })), azure, agentMaxRows: 50, queryTimeoutMs: 10_000 });
   const tool = (name: string) => tools.find((t) => t.name === name) as ToolDefinition<any>;
   const ctx = { progress() {}, signal: new AbortController().signal } as unknown as ToolContext;
   const suffix = Date.now().toString(36);

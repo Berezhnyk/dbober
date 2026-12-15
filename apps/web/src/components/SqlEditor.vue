@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment } from "@codemirror/commands";
-import { MySQL, sql, type SQLNamespace } from "@codemirror/lang-sql";
+import { MySQL, PostgreSQL, sql, type SQLNamespace } from "@codemirror/lang-sql";
 import { bracketMatching, HighlightStyle, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import { Compartment, EditorState, Prec } from "@codemirror/state";
 import {
@@ -19,7 +19,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { splitStatements } from "../../../server/src/sql.ts";
 
 /** CodeMirror 6 with MySQL highlighting and completion from the open database's schema. */
-const props = withDefaults(defineProps<{ modelValue: string; schema?: SQLNamespace; defaultTable?: string; readonly?: boolean; minimal?: boolean }>(), {
+const props = withDefaults(defineProps<{ modelValue: string; schema?: SQLNamespace; defaultTable?: string; readonly?: boolean; minimal?: boolean; dialect?: "mysql" | "duckdb" }>(), {
   readonly: false,
   minimal: false,
 });
@@ -61,7 +61,8 @@ const theme = EditorView.theme({
 });
 
 function sqlLanguage() {
-  return sql({ dialect: MySQL, schema: props.schema, defaultTable: props.defaultTable, upperCaseKeywords: true });
+  // DuckDB (Delta Lake) is closest to PostgreSQL: double-quoted identifiers, no backticks.
+  return sql({ dialect: props.dialect === "duckdb" ? PostgreSQL : MySQL, schema: props.schema, defaultTable: props.defaultTable, upperCaseKeywords: true });
 }
 
 /** The selection, or the statement under the cursor. */
@@ -126,7 +127,7 @@ watch(
   },
 );
 watch(
-  () => [props.schema, props.defaultTable],
+  () => [props.schema, props.defaultTable, props.dialect],
   () => view?.dispatch({ effects: language.reconfigure(sqlLanguage()) }),
 );
 watch(

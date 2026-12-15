@@ -12,7 +12,8 @@ import type { ToolContext, ToolDefinition } from "@klymbak/server";
 import { createDbTools } from "../src/agent.ts";
 import { AzureStorageService } from "../src/azure.ts";
 import { SecretBox } from "../src/crypto.ts";
-import { MySqlService } from "../src/mysql.ts";
+import { DeltaService } from "../src/delta.ts";
+import { SqlEngines } from "../src/engines.ts";
 import { Store } from "../src/store.ts";
 
 const target = process.env.DBOBER_TEST_MYSQL;
@@ -21,7 +22,7 @@ const match = target ? /^([^:]+):([^@]*)@([^:]+):(\d+)$/.exec(target) : null;
 describe("MySQL", { skip: match ? false : "set DBOBER_TEST_MYSQL=user:pass@host:port to run" }, () => {
   const [, user, password, host, port] = match ?? [];
   const store = new Store(mkdtempSync(join(tmpdir(), "dbober-")), SecretBox.fromSecret("test"));
-  const db = new MySqlService(store);
+  const db = new SqlEngines(store, new DeltaService(store, { extensionDir: "", dataDir: tmpdir(), localRoots: "off", memoryLimit: "256MB", threads: 1 }));
   const base = { host: host!, port: Number(port), user: user!, password: password!, color: "none" as const, ssl: { enabled: false, allowPublicKeyRetrieval: true } };
   const rw = store.createConnection({ ...base, name: "rw", readOnly: false });
   const ro = store.createConnection({ ...base, name: "ro", readOnly: true });

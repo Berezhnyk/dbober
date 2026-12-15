@@ -22,6 +22,8 @@ services:
     volumes:
       # Saved connections, query history, the encryption key and assistant chats.
       - dbober-data:/data
+      # A folder of Delta tables on your machine, for a Delta Lake connection with location /lake.
+      # - /path/to/lake:/lake:ro
     extra_hosts:
       # Reach a MySQL running on your own machine as host.docker.internal.
       - "host.docker.internal:host-gateway"

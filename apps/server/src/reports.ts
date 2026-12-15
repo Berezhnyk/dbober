@@ -197,6 +197,9 @@ function strings(v: unknown): string[] {
   return arr(v).map((x) => String(x).trim()).filter(Boolean);
 }
 
+/** SQL flavour of a connection: MySQL, or DuckDB for Delta Lake. */
+export type SqlDialect = "mysql" | "duckdb";
+
 const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
 
 export function placeholders(sql: string): string[] {
@@ -207,7 +210,9 @@ export function placeholders(sql: string): string[] {
  * Replaces {{name}} with the escaped parameter value (a quoted string, a number, or NULL),
  * so report viewers can filter without being able to inject SQL.
  */
-export function fillParams(sql: string, params: ReportParam[], values: Record<string, unknown>): string {
+export function fillParams(sql: string, params: ReportParam[], values: Record<string, unknown>, dialect: SqlDialect = "mysql"): string {
+  // DuckDB (Delta Lake) strings know no backslash escapes: only quotes are doubled.
+  const escape = (v: string | null) => (v == null ? "NULL" : dialect === "duckdb" ? `'${v.replaceAll("'", "''")}'` : mysql.escape(v));
   return sql.replace(PLACEHOLDER, (_, name: string) => {
     const param = params.find((p) => p.name === name);
     const raw = Object.hasOwn(values, name) ? values[name] : param?.default;
@@ -216,9 +221,9 @@ export function fillParams(sql: string, params: ReportParam[], values: Record<st
       const n = Number(raw);
       return Number.isFinite(n) ? String(n) : "NULL";
     }
-    if (param?.type === "select" && param.options && !param.options.includes(String(raw))) return mysql.escape(param.default ?? null);
+    if (param?.type === "select" && param.options && !param.options.includes(String(raw))) return escape(param.default ?? null);
     if (param?.type === "date" && !/^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}(:\d{2})?)?$/.test(String(raw))) return "NULL";
-    return mysql.escape(String(raw));
+    return escape(String(raw));
   });
 }
 

@@ -1,6 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, extname, join } from "node:path";
+import { basename, delimiter, extname, join } from "node:path";
 import { Hono } from "hono";
 
 /**
@@ -91,4 +92,32 @@ export function keyFromBase64(text: string): Buffer {
   const key = Buffer.from(text, "base64");
   if (key.length !== 32) throw new Error(`The encryption key must be 32 bytes, got ${key.length}.`);
   return key;
+}
+
+/**
+ * An app started from the Finder or a desktop launcher gets a bare PATH (/usr/bin:/bin:...), so
+ * tools installed with Homebrew or pipx, such as the Azure CLI that "default credential chain"
+ * sign-in runs, are not found. This adds the PATH of the user's login shell, and the usual install
+ * folders, to this process's PATH. Child processes, DuckDB's included, inherit it.
+ */
+export function addLoginShellPath(env: NodeJS.ProcessEnv = process.env): void {
+  if (process.platform === "win32") return;
+  const extra: string[] = [];
+  const shell = env.SHELL || (process.platform === "darwin" ? "/bin/zsh" : "/bin/bash");
+  try {
+    const out = execFileSync(shell, ["-ilc", 'printf "\n__DBOBER_PATH__%s\n" "$PATH"'], {
+      encoding: "utf8",
+      timeout: 3000,
+      stdio: ["ignore", "pipe", "ignore"],
+      env: { ...env, TERM: "dumb" },
+    });
+    const line = out.split("\n").find((l) => l.startsWith("__DBOBER_PATH__"));
+    if (line) extra.push(...line.slice("__DBOBER_PATH__".length).split(delimiter));
+  } catch {
+    // A slow or broken shell profile: fall back to the usual folders below.
+  }
+  extra.push("/opt/homebrew/bin", "/usr/local/bin", join(homedir(), ".local", "bin"));
+  const parts = (env.PATH ?? "").split(delimiter).filter(Boolean);
+  for (const dir of extra) if (dir && !parts.includes(dir)) parts.push(dir);
+  env.PATH = parts.join(delimiter);
 }

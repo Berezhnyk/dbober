@@ -125,9 +125,9 @@ export function createProjectsApi({ store, projects, knowledge }: { store: Store
   api.post("/projects/:id/query", async (c) => {
     const project = projects.project(c.req.param("id"));
     const body = (await c.req.json()) as ReportQuery & { params?: ReportParam[]; values?: Record<string, unknown> };
-    if (!body.connection || (!body.sql && !body.table)) throw new DbError("Send connection and sql (MySQL) or table (Azure Storage).", { status: 400 });
+    if (!body.connection || (!body.sql && !body.table)) throw new DbError("Send connection and sql (MySQL, Delta Lake) or table (Azure Storage).", { status: 400 });
     const { params, values, ...query } = body;
-    const filled = fillQueryParams(query, { title: "", widgets: [], params: Array.isArray(params) ? params : [] }, values ?? {});
+    const filled = fillQueryParams(query, { title: "", widgets: [], params: Array.isArray(params) ? params : [] }, values ?? {}, projects.dialect(project, query.connection));
     return c.json(await projects.query(project, filled, { maxRows: 1000 }));
   });
 

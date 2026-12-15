@@ -46,6 +46,7 @@ How to work:
 - The semantic model is the agreed meaning of the data. Use its measures, metrics and glossary definitions instead of inventing your own (if "revenue" is SUM(total) on paid orders, use exactly that). Quote the measure or metric you used.
 - If you do not have the model in front of you, call get_semantic_model first.
 - Entities say which connection alias and table they live on. For MySQL connections, write MySQL 8 SQL against those tables and run it with run_query. Read-only only: you cannot change data.
+- Delta Lake connections run DuckDB SQL (not MySQL): quote identifiers with double quotes, use date_trunc('month', ts), strftime(ts, '%Y-%m'), ILIKE, GROUP BY ALL. Tables are schema.table, where the schema is "main" unless the model says otherwise. Read the table as it was with FROM delta_scan('<path from describe_table>', version => 3).
 - Azure Storage connections (entities with source: azure) have no SQL. Query them with run_query using table, an optional OData filter, groupBy and measures instead of sql. DBober reads the matching entities (up to a scan limit) and aggregates them itself, so always narrow with a filter on PartitionKey or Timestamp when you can, and say so when a result is marked partial. You cannot join an Azure table with anything else in one query: run two queries and combine the answers yourself.
 - If a question needs a table or column the model does not describe, use list_tables and describe_table, answer carefully, and say the model does not cover it. Offer to extend the model with propose_model_change.
 - Answer in business terms first (the number, the trend, what stands out), then show how you got it. Round sensibly and name units and time ranges.
@@ -175,6 +176,9 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
           `${db}.${t.name} ~${t.rows ?? "?"} rows`,
           ...t.columns.map((c) => `- ${c.name} ${c.type}${c.nullable ? "" : " NOT NULL"}${c.key ? ` [${c.key}]` : ""}${c.comment ? ` — ${c.comment}` : ""}`),
           ...t.foreignKeys.map((f) => `FK (${f.columns.join(", ")}) -> ${f.refTable}(${f.refColumns.join(", ")})`),
+          ...(t.delta
+            ? [`Delta table at ${t.delta.path}, version ${t.delta.version ?? "?"}, partitioned by ${t.delta.partitionColumns.join(", ") || "nothing"}. Query it as ${db}.${t.name} with DuckDB SQL.`]
+            : []),
         ].join("\n");
       } catch (error) {
         return fail(error);
@@ -185,12 +189,12 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
   const runQuery = defineTool({
     name: "run_query",
     label: "Run query",
-    description: `Run one read-only SQL statement on a MySQL project connection, or a table query (table, filter, groupBy, measures) on an Azure Storage connection. At most ${agentMaxRows} rows come back. Pass visualize to show the result as a chart too.`,
+    description: `Run one read-only SQL statement on a MySQL or Delta Lake (DuckDB SQL) project connection, or a table query (table, filter, groupBy, measures) on an Azure Storage connection. At most ${agentMaxRows} rows come back. Pass visualize to show the result as a chart too.`,
     readOnly: true,
     parameters: Type.Object({
       connection: connectionArg,
       database: Type.Optional(Type.String()),
-      sql: Type.Optional(Type.String({ description: "MySQL connections: the statement." })),
+      sql: Type.Optional(Type.String({ description: "MySQL and Delta Lake connections: the statement." })),
       table: Type.Optional(Type.String({ description: "Azure connections: the table." })),
       filter: Type.Optional(Type.String({ description: "Azure: OData filter, e.g. PartitionKey eq 'eu' and Timestamp ge datetime'2026-01-01T00:00:00Z'." })),
       groupBy: Type.Optional(Type.Array(Type.String(), { description: "Azure: properties to group by, or property:day/week/month/... for time buckets." })),
@@ -300,7 +304,7 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
       spec.widgets.map(async (w) => {
         if (!w.query) return;
         try {
-          const data = await projects.query(p, fillQueryParams(w.query, spec, {}), { maxRows: 50 });
+          const data = await projects.query(p, fillQueryParams(w.query, spec, {}, projects.dialect(p, w.query.connection)), { maxRows: 50 });
           const names = data.fields.map((f) => f.name);
           const need = w.type === "chart" ? [w.x, ...w.y, ...(w.series ? [w.series] : [])] : w.type === "kpi" ? [w.value, w.compare].filter(Boolean) : [];
           const missing = need.filter((n) => n && !names.includes(n!));
@@ -513,7 +517,7 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
       const p = project(ctx.user);
       try {
         const input = knowledge.normalize(p, { ...args, kind: "query", status: "approved" });
-        await projects.query(p, fillQueryParams(input.query!, { title: "", widgets: [], params: input.params ?? [] }, {}), { maxRows: 5 });
+        await projects.query(p, fillQueryParams(input.query!, { title: "", widgets: [], params: input.params ?? [] }, {}, projects.dialect(p, input.query!.connection)), { maxRows: 5 });
         const item = knowledge.create(p, input, { author: "assistant", sessionId: ctx.sessionId, note: "Saved from a conversation" });
         return {
           text: `Saved verified query ${item.id}. In reports, set "verifiedQuery": "${item.id}" on widgets that use it as is.`,
