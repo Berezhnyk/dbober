@@ -123,6 +123,8 @@ export const api = {
   query: (id: string, sql: string, database: string | null, runId?: string) =>
     request<QueryResult>("POST", `${base(id)}/query`, { sql, database, runId }),
   cancel: (id: string, runId: string) => request<{ cancelled: boolean }>("POST", `${base(id)}/cancel`, { runId }),
+  /** Stops one query the assistant is running; the assistant carries on. */
+  stopAgentQuery: (toolCallId: string) => request<{ stopped: boolean }>("POST", `/agent-queries/${enc(toolCallId)}/stop`, {}),
   history: (id: string, search = "") => request<HistoryEntry[]>("GET", `${base(id)}/history?search=${enc(search)}`),
   clearHistory: (id: string) => request<void>("DELETE", `${base(id)}/history`),
 

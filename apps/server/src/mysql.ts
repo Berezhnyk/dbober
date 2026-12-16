@@ -45,6 +45,8 @@ export interface QueryOptions {
   timeoutMs?: number;
   /** Lets the caller cancel the query by id. */
   runId?: string;
+  /** Stops the query when aborted. The call rejects right away, without waiting for the engine. */
+  signal?: AbortSignal;
 }
 
 const SYSTEM_SCHEMAS = new Set(["information_schema", "mysql", "performance_schema", "sys"]);

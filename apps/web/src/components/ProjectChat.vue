@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { AgentChat, type UiAction } from "@klymbak/vue";
+import AgentQueries from "./AgentQueries.vue";
 import AiDataNotice from "./AiDataNotice.vue";
 import "@klymbak/vue/style.css";
 import { computed, ref, watch } from "vue";
@@ -165,6 +166,7 @@ async function remove(id: string) {
         </div>
         <AiDataNotice :model="store.currentModel.value" />
         <AgentChat :store="store" :context="context" :theme="isDark ? 'dark' : 'light'" placeholder="Ask about your data, or ask for a report…" @action="onAction" />
+        <AgentQueries :store="store" />
       </template>
     </section>
   </div>

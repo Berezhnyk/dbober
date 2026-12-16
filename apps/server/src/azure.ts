@@ -165,17 +165,20 @@ export class AzureStorageService {
    * Reads every entity that matches, page by page, up to `limit`. For aggregations in DBober
    * (Azure Tables can filter on the server, but not group or sum).
    */
-  async scanEntities(id: string, table: string, options: { filter?: string; select?: string[]; limit: number }): Promise<{ entities: AzureEntity[]; truncated: boolean }> {
+  async scanEntities(id: string, table: string, options: { filter?: string; select?: string[]; limit: number; signal?: AbortSignal }): Promise<{ entities: AzureEntity[]; truncated: boolean }> {
     return run(async () => {
+      if (options.signal?.aborted) throw new DbError("You stopped this query.", { code: "stopped" });
       const entities: AzureEntity[] = [];
       const pages = this.get(id)
         .table(table)
         .listEntities({
           queryOptions: { filter: options.filter?.trim() || undefined, select: options.select?.length ? options.select : undefined },
           disableTypeConversion: true,
+          abortSignal: options.signal,
         } as never)
         .byPage({ maxPageSize: 1000 });
       for await (const page of pages) {
+        if (options.signal?.aborted) throw new DbError("You stopped this query.", { code: "stopped" });
         for (const raw of page as unknown as Record<string, unknown>[]) {
           if (entities.length >= options.limit) return { entities, truncated: true };
           entities.push(fromSdkEntity(raw));

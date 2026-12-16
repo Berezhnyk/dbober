@@ -1,5 +1,6 @@
 import { Readable } from "node:stream";
 import { Hono, type Context } from "hono";
+import { agentQueries } from "./agent-queries.ts";
 import type { AzureStorageService } from "./azure.ts";
 import type { SqlEngines } from "./engines.ts";
 import { DbError, errorBody, toDbError } from "./mysql.ts";
@@ -31,6 +32,8 @@ export interface ApiDeps {
 
 /** The REST API the web UI uses. Mounted under /api. */
 export function createApi({ store, db, azure, maxRows, queryTimeoutMs }: ApiDeps) {
+  /** The editor's running queries by run id, so Cancel answers right away. */
+  const editorRuns = new Map<string, AbortController>();
   const api = new Hono();
 
   api.onError((error, c) => {
@@ -104,7 +107,14 @@ export function createApi({ store, db, azure, maxRows, queryTimeoutMs }: ApiDeps
     const sql = String(body.sql ?? "");
     const database = body.database || null;
     try {
-      const result = await db.run(id, sql, { database, maxRows, timeoutMs: queryTimeoutMs, runId: body.runId });
+      const stop = new AbortController();
+      if (body.runId) editorRuns.set(String(body.runId), stop);
+      let result;
+      try {
+        result = await db.run(id, sql, { database, maxRows, timeoutMs: queryTimeoutMs, runId: body.runId, signal: stop.signal });
+      } finally {
+        if (body.runId && editorRuns.get(String(body.runId)) === stop) editorRuns.delete(String(body.runId));
+      }
       const rows = result.results.reduce((n, r) => n + (r.rows?.length ?? r.affectedRows ?? 0), 0);
       store.addHistory({ connectionId: id, database, sql, durationMs: result.durationMs, rows, error: null });
       return c.json(result);
@@ -117,8 +127,14 @@ export function createApi({ store, db, azure, maxRows, queryTimeoutMs }: ApiDeps
 
   api.post("/connections/:id/cancel", async (c) => {
     const { runId } = (await c.req.json()) as { runId: string };
-    return c.json({ cancelled: await db.cancel(String(runId)) });
+    const run = editorRuns.get(String(runId));
+    // Aborting answers the waiting request at once and cancels the query in the engine.
+    if (run) run.abort();
+    return c.json({ cancelled: run ? true : await db.cancel(String(runId)) });
   });
+
+  // Stops one query an assistant is running, without stopping the assistant.
+  api.post("/agent-queries/:id/stop", (c) => c.json({ stopped: agentQueries.stop(c.req.param("id")) }));
 
   api.get("/connections/:id/history", (c) =>
     c.json(store.listHistory(c.req.param("id"), c.req.query("search") ?? "", Number(c.req.query("limit") ?? 200))),

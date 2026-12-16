@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Stop one query without stopping the assistant.** While an assistant runs a query, a bar above the message box shows it (connection, elapsed time, SQL) with its own **Stop query** button. The assistant is told you stopped it and carries on, for example with a narrower query. Works in the connection assistant and in project conversations.
+
+### Fixed
+
+- The assistant's **Stop** did nothing while a query ran: it waited for the query to finish. It now stops the query too and answers at once.
+- A Delta Lake query could run far past its time limit (40 minutes and more on OneLake): DuckDB only stops between chunks of work, and the limit was only armed after every table's view was ready. The limit now covers that wait, the caller stops waiting a few seconds after the limit whatever the engine does, and a query only waits for the views of the tables it names.
+- The query editor's Cancel answers right away, too.
+
 ## 0.4.0
 
 ### Added

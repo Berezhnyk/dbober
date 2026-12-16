@@ -17,6 +17,7 @@ import { connectionAccessHook } from "./assistant-access.ts";
 import type { PasswordAuth } from "./auth.ts";
 import type { AzureStorageService } from "./azure.ts";
 import type { SqlEngines } from "./engines.ts";
+import { agentQueries, STOPPED_TEXT } from "./agent-queries.ts";
 import { DbError, toDbError } from "./mysql.ts";
 import { firstKeyword, isReadOnly, splitStatements, statementKind, stripComments } from "./sql.ts";
 import type { Store } from "./store.ts";
@@ -240,13 +241,17 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
       // Delta Lake connections check statements themselves (DuckDB SQL), and only ever read.
       if (!isDelta(connection_id) && !isReadOnly(sql)) return { text: "That statement changes data or schema. Use execute_statement for it.", isError: true };
       ctx.progress("Running…");
+      const query = agentQueries.start(ctx.toolCallId, ctx.signal);
       try {
-        const result = await db.run(connection_id, sql, { database, maxRows: agentMaxRows, readOnly: true, timeoutMs: queryTimeoutMs });
+        const result = await db.run(connection_id, sql, { database, maxRows: agentMaxRows, readOnly: true, timeoutMs: queryTimeoutMs, signal: query.signal });
         store.addHistory({ connectionId: connection_id, database: database ?? null, sql, durationMs: result.durationMs, rows: result.results[0]?.rows?.length ?? 0, error: null });
         const set = result.results[0] ?? {};
         return { text: summarize(set, result.durationMs), ui: resultTable(set, sql) };
       } catch (error) {
+        if (query.signal.aborted && !ctx.signal.aborted) return { text: STOPPED_TEXT, isError: true };
         return { text: errorText(connection_id, error), isError: true };
+      } finally {
+        query.done();
       }
     },
   });

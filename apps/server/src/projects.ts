@@ -100,9 +100,9 @@ export class ProjectService {
    * Runs a query on a project connection: one read-only statement on MySQL, or a table query
    * on Azure Storage (filtered by the service, then grouped and aggregated here).
    */
-  async query(project: Project, q: ReportQuery, options: { maxRows?: number } = {}): Promise<WidgetData> {
+  async query(project: Project, q: ReportQuery, options: { maxRows?: number; signal?: AbortSignal } = {}): Promise<WidgetData> {
     const pc = this.resolve(project, q.connection);
-    if (this.kindOf(pc) === "azure-storage") return this.azureQuery(pc, q, options.maxRows ?? this.maxRows);
+    if (this.kindOf(pc) === "azure-storage") return this.azureQuery(pc, q, options.maxRows ?? this.maxRows, options.signal);
     if (!q.sql) throw new DbError(`"${pc.alias}" is a ${this.kindOf(pc) === "delta" ? "Delta Lake" : "MySQL"} connection: send sql.`, { status: 400 });
     if (splitStatements(q.sql).length !== 1) throw new DbError("Send exactly one statement.", { status: 400 });
     if (this.kindOf(pc) !== "delta" && !isReadOnly(q.sql)) throw new DbError("Only read-only statements (SELECT, WITH, SHOW) can run here.", { status: 403, code: "read_only" });
@@ -111,6 +111,7 @@ export class ProjectService {
       maxRows: options.maxRows ?? this.maxRows,
       readOnly: true,
       timeoutMs: this.timeoutMs,
+      signal: options.signal,
     });
     const set = result.results[0] ?? {};
     return { fields: set.fields ?? [], rows: set.rows ?? [], truncated: Boolean(set.truncated), durationMs: result.durationMs, sql: q.sql };
@@ -128,13 +129,13 @@ export class ProjectService {
     return this.azure.listTables(pc.connectionId);
   }
 
-  private async azureQuery(pc: ProjectConnection, q: ReportQuery, maxRows: number): Promise<WidgetData> {
+  private async azureQuery(pc: ProjectConnection, q: ReportQuery, maxRows: number, signal?: AbortSignal): Promise<WidgetData> {
     if (!q.table) throw new DbError(`"${pc.alias}" is an Azure Storage connection: send table (and optionally filter, groupBy, measures), not sql.`, { status: 400 });
     if (q.groupBy?.length && !q.measures?.length) throw new DbError("groupBy needs at least one measure.", { status: 400 });
     const started = performance.now();
     // Plain entity listings stop at the row limit; aggregations read up to the scan limit.
     const limit = q.measures?.length ? this.azureScanLimit : Math.min(maxRows, q.limit ?? maxRows);
-    const { entities, truncated } = await this.azure.scanEntities(pc.connectionId, q.table, { filter: q.filter, select: neededProperties(q), limit });
+    const { entities, truncated } = await this.azure.scanEntities(pc.connectionId, q.table, { filter: q.filter, select: neededProperties(q), limit, signal });
     let result;
     try {
       result = aggregate(entities, q);

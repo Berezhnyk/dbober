@@ -115,7 +115,7 @@ export class DeltaService {
   private readonly store: Store;
   private readonly config: DeltaConfig;
   private readonly lakes = new Map<string, Promise<Lake>>();
-  private readonly running = new Map<string, DuckDBConnection>();
+  private readonly running = new Map<string, { c: DuckDBConnection; stopped: boolean }>();
   private downloading?: Promise<unknown>;
   /** Sign-in expiry per open lake, checked without awaiting it. */
   private expiry = new Map<string, number>();
@@ -518,15 +518,18 @@ export class DeltaService {
     const conn = this.connection(id);
     const started = performance.now();
     return this.withConnection(id, async (c, lake) => {
-      await this.ready(lake);
-      if (options.database) {
-        if (![...lake.tables.values()].some((t) => t.schema === options.database)) throw new DbError(`There is no schema "${options.database}" in this lake.`, { code: "not_found" });
-        await c.run(`USE ${ident(options.database)}`);
-      }
-      if (options.runId) this.running.set(options.runId, c);
-      const timer = options.timeoutMs ? setTimeout(() => c.interrupt(), options.timeoutMs) : undefined;
+      // Armed before waiting for views, so a stop or the time limit also covers that wait.
+      const run = { c, stopped: false };
+      if (options.runId) this.running.set(options.runId, run);
+      const timer = options.timeoutMs ? setTimeout(() => this.stop(run), options.timeoutMs) : undefined;
       const results: ResultSet[] = [];
       try {
+        await this.readyFor(lake, script, options.database);
+        if (run.stopped) throw new DbError("The query was stopped.", { code: "interrupted" });
+        if (options.database) {
+          if (![...lake.tables.values()].some((t) => t.schema === options.database)) throw new DbError(`There is no schema "${options.database}" in this lake.`, { code: "not_found" });
+          await c.run(`USE ${ident(options.database)}`);
+        }
         for (const statement of statements) {
           try {
             results.push(await runRead(c, statement.sql, options.maxRows, conn.name));
@@ -545,10 +548,26 @@ export class DeltaService {
     });
   }
 
+  /**
+   * Waits for the views a script uses: those whose table name appears in it. Waiting for every
+   * view meant one query on a big lake sat behind the setup of tables it never reads.
+   */
+  private async readyFor(lake: Lake, script: string, database?: string | null): Promise<void> {
+    const text = script.toLowerCase();
+    const used = [...lake.tables.values()].filter((t) => mentions(text, t.name.toLowerCase()) && (t.schema === "main" || t.schema === database || mentions(text, t.schema.toLowerCase())));
+    if (used.length === 0) return this.ready(lake);
+    await Promise.all(used.map((t) => lake.views.get(key(t.schema, t.name))?.catch(() => undefined)));
+  }
+
+  private stop(run: { c: DuckDBConnection; stopped: boolean }) {
+    run.stopped = true;
+    run.c.interrupt();
+  }
+
   cancel(runId: string): boolean {
-    const c = this.running.get(runId);
-    if (!c) return false;
-    c.interrupt();
+    const run = this.running.get(runId);
+    if (!run) return false;
+    this.stop(run);
     return true;
   }
 
@@ -745,6 +764,18 @@ export function secretStatement(
 export function isPathNotFound(error: unknown): boolean {
   const message = (error as Error)?.message ?? String(error);
   return /\b404\b|PathNotFound|specified path does not exist|ContainerNotFound|BlobNotFound/i.test(message);
+}
+
+/** Whether `name` appears in `text` as a whole identifier (quoted or not). */
+function mentions(text: string, name: string): boolean {
+  let at = text.indexOf(name);
+  while (at !== -1) {
+    const before = text[at - 1] ?? " ";
+    const after = text[at + name.length] ?? " ";
+    if (!/[a-z0-9_]/.test(before) && !/[a-z0-9_]/.test(after)) return true;
+    at = text.indexOf(name, at + 1);
+  }
+  return false;
 }
 
 function toDeltaError(error: unknown): DbError {
