@@ -13,6 +13,7 @@ import {
   type TableColumn,
   type UiBlock,
 } from "@klymbak/server";
+import { agentQueries, STOPPED_TEXT } from "./agent-queries.ts";
 import { projectAccessHook } from "./assistant-access.ts";
 import type { PasswordAuth } from "./auth.ts";
 import { DbError, toDbError, type MySqlService } from "./mysql.ts";
@@ -218,10 +219,11 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
     }),
     execute: async ({ connection, database, sql, table, filter, groupBy, measures, select, orderBy, limit, visualize }, ctx) => {
       ctx.progress("Running…");
+      const running = agentQueries.start(ctx.toolCallId, ctx.signal);
       try {
         const q = sql ? { connection, database, sql } : { connection, table, filter, groupBy, measures: measures as ReportQuery["measures"], select, orderBy, limit };
         const p = project(ctx.user);
-        const data = await projects.query(p, q, { maxRows: agentMaxRows });
+        const data = await projects.query(p, q, { maxRows: agentMaxRows, signal: running.signal });
         const warnings = knowledge.ruleWarnings(p, q as ReportQuery);
         const blocks: UiBlock[] = [resultTable(data), ui.actions([{ label: "Save as verified query", kind: "event", event: "save-verified-query", payload: { query: q } }])];
         if (visualize) {
@@ -238,7 +240,10 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
         }
         return { text: `${summarize(data)}${warnings.length ? `\n\nCheck these rules before you rely on this result:\n- ${warnings.join("\n- ")}` : ""}`, ui: blocks };
       } catch (error) {
+        if (running.signal.aborted && !ctx.signal.aborted) return { text: STOPPED_TEXT, isError: true };
         return fail(error);
+      } finally {
+        running.done();
       }
     },
   });

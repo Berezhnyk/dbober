@@ -156,6 +156,19 @@ describe("Delta Lake on the demo lake", { skip: haveExtensions ? false : "DuckDB
     await assert.rejects(engines.rowChangesSql(id, "main", "orders", []), /read-only/);
   });
 
+  test("a stopped or timed-out query lets go, and the next one runs", async () => {
+    const slow = "SELECT count(*) FROM range(10000000000) a, orders";
+    const stop = new AbortController();
+    const started = Date.now();
+    const running = engines.run(id, slow, { maxRows: 10, signal: stop.signal });
+    setTimeout(() => stop.abort(), 200);
+    await assert.rejects(running, { code: "stopped" });
+    assert.ok(Date.now() - started < 2_000);
+    await assert.rejects(engines.run(id, slow, { maxRows: 10, timeoutMs: 300 }), (e: { code?: string }) => e.code === "interrupted" || e.code === "timeout");
+    const after = await engines.run(id, "SELECT count(*) AS n FROM main.orders", { maxRows: 10 });
+    assert.equal(after.results[0]!.rows![0]![0], 487);
+  });
+
   test("relations list the tables without foreign keys", async () => {
     const rel = await engines.relations(id, "main");
     assert.equal(rel.tables.length, 3);

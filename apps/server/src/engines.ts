@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { DeltaService } from "./delta.ts";
 import { DbError, MySqlService, type QueryOptions } from "./mysql.ts";
 import type { Store } from "./store.ts";
@@ -54,7 +55,48 @@ export class SqlEngines extends MySqlService {
 
   /** On Delta Lake `database` is ignored: tables are always `schema.table` (or just `table` in main). */
   override run(id: string, script: string, options: QueryOptions): Promise<QueryResult> {
+    if (!options.signal && !options.timeoutMs) return this.engineRun(id, script, options);
+    return this.guarded(id, script, options);
+  }
+
+  private engineRun(id: string, script: string, options: QueryOptions): Promise<QueryResult> {
     return this.isDelta(id) ? this.delta.run(id, script, options) : super.run(id, script, options);
+  }
+
+  /**
+   * Stopping a query asks the engine to cancel it, but an engine can take its time: DuckDB only
+   * checks for an interrupt between chunks, so a Delta scan stuck reading remote files ran on for
+   * many minutes. Here the caller gets its answer right away when the signal aborts, and at most
+   * a few seconds after the timeout; the engine finishes cancelling in the background.
+   */
+  private guarded(id: string, script: string, options: QueryOptions): Promise<QueryResult> {
+    const runId = options.runId ?? randomUUID();
+    const { signal, timeoutMs } = options;
+    if (signal?.aborted) return Promise.reject(stopped());
+    const work = this.engineRun(id, script, { ...options, runId });
+    return new Promise<QueryResult>((resolve, reject) => {
+      let done = false;
+      const finish = (fn: () => void) => {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        fn();
+      };
+      const stop = (error: DbError) =>
+        finish(() => {
+          this.cancel(runId).catch(() => false);
+          reject(error);
+        });
+      const onAbort = () => stop(stopped());
+      signal?.addEventListener("abort", onAbort, { once: true });
+      // The engines enforce the timeout themselves; this only catches one that does not let go.
+      const timer = timeoutMs ? setTimeout(() => stop(timedOut(timeoutMs)), timeoutMs + TIMEOUT_GRACE_MS) : undefined;
+      work.then(
+        (result) => finish(() => resolve(result)),
+        (error) => finish(() => reject(error)),
+      );
+    });
   }
 
   override async cancel(runId: string): Promise<boolean> {
@@ -74,6 +116,17 @@ export class SqlEngines extends MySqlService {
     if (this.isDelta(id)) throw readOnly();
     return super.executeInTransaction(id, schema, statements);
   }
+}
+
+/** How long past its timeout a query may take to stop before the caller stops waiting. */
+const TIMEOUT_GRACE_MS = 5_000;
+
+function stopped() {
+  return new DbError("You stopped this query.", { code: "stopped" });
+}
+
+function timedOut(ms: number) {
+  return new DbError(`The query ran past the ${Math.round(ms / 1000)} s time limit and was stopped.`, { code: "timeout" });
 }
 
 function readOnly() {

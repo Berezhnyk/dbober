@@ -4,6 +4,7 @@ import "@klymbak/vue/style.css";
 import { computed, watch } from "vue";
 import type { AzureKind } from "../lib/api.ts";
 import { activeTab, connectionById, isDark, openAzureTab, openQueryTab, openRelationsTab, refreshSchema, state } from "../lib/state.ts";
+import AgentQueries from "./AgentQueries.vue";
 import AiDataNotice from "./AiDataNotice.vue";
 import Icon from "./Icon.vue";
 
@@ -103,6 +104,7 @@ const sessions = computed(() => store.state.sessions.slice(0, 20));
         <button class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="Close the assistant" @click="state.aiOpen = false"><Icon name="x" /></button>
       </template>
     </AgentChat>
+    <AgentQueries :store="store" />
   </aside>
 </template>
 
