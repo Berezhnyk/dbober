@@ -12,6 +12,9 @@
 - The assistant's **Stop** did nothing while a query ran: it waited for the query to finish. It now stops the query too and answers at once.
 - A Delta Lake query could run far past its time limit (40 minutes and more on OneLake): DuckDB only stops between chunks of work, and the limit was only armed after every table's view was ready. The limit now covers that wait, the caller stops waiting a few seconds after the limit whatever the engine does, and a query only waits for the views of the tables it names.
 - The query editor's Cancel answers right away, too.
+- **Desktop app**: links that open in a new tab did nothing. A report's "Open as a standalone page" now opens the report in a new DBober window (signed in, so no access token needed), and links to other sites, such as an AI provider's key page, open in the default browser.
+- Opening a report that is already open in a tab (from a conversation, the sidebar or the project) now loads its latest version and runs its widgets again, so changes from a conversation show. Refresh does the same. While the report is being edited, the draft is kept.
+- A report on its own page (a browser tab or a desktop window) loads a newer version when you come back to it.
 
 ## 0.4.0
 

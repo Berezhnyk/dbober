@@ -12,11 +12,12 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use tauri::webview::{DownloadEvent, NewWindowResponse};
-use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::webview::{DownloadEvent, NewWindowFeatures, NewWindowResponse};
+use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
@@ -29,6 +30,18 @@ struct Server {
     /// Where the UI is served, e.g. http://127.0.0.1:53211
     origin: Mutex<Option<String>>,
 }
+
+/// The shell and opener plugins add a click handler to every page that sends target="_blank"
+/// links to the plugin from the page. The server's pages may not call plugins, so those links
+/// did nothing (a report's "open as a standalone page", a provider's key page). This stops the
+/// click at the link, after the page's own handlers, so the webview's own new window request
+/// reaches on_new_window, which opens DBober's pages in a new window and the rest in the browser.
+const LINKS_SCRIPT: &str = r#"
+window.addEventListener("click", (event) => {
+  const link = event.target instanceof Element ? event.target.closest("a") : null;
+  if (link && link.target === "_blank") link.addEventListener("click", (e) => e.stopPropagation(), { once: true });
+}, true);
+"#;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(45);
 const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -43,7 +56,12 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_opener::init())
+        // Without the plugin's click handler for target="_blank" links (see LINKS_SCRIPT).
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -58,28 +76,23 @@ fn main() {
                 .title("DBober")
                 .inner_size(1360.0, 860.0)
                 .min_inner_size(900.0, 600.0)
+                .initialization_script(LINKS_SCRIPT)
                 .on_navigation(move |url| allow_navigation(&nav, url))
-                // Links that open a new tab, such as a provider's key page, go to the default browser.
-                .on_new_window(move |url, _| {
-                    open_external(&popup, &url);
+                // A page of DBober's own, such as a report's standalone page, opens in a new
+                // DBober window, signed in like this one. Other links, such as a provider's key
+                // page, go to the default browser.
+                .on_new_window(move |url, features| {
+                    if is_server_url(&popup, &url) {
+                        match open_page_window(&popup, features) {
+                            Ok(window) => return NewWindowResponse::Create { window },
+                            Err(error) => eprintln!("Could not open a window for {url}: {error}"),
+                        }
+                    } else {
+                        open_external(&popup, &url);
+                    }
                     NewWindowResponse::Deny
                 })
-                // Files the server sends as downloads, such as blobs, go to the Downloads folder.
-                .on_download(move |webview, event| {
-                    if let DownloadEvent::Requested { url, destination } = event {
-                        let Ok(dir) = webview.app_handle().path().download_dir() else {
-                            return false;
-                        };
-                        let name = destination
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .or_else(|| url.path_segments().and_then(|mut s| s.next_back().map(str::to_string)))
-                            .filter(|n| !n.is_empty())
-                            .unwrap_or_else(|| "download".to_string());
-                        *destination = free_path(&dir, &name);
-                    }
-                    true
-                })
+                .on_download(save_download)
                 .build()?;
 
             let handle = app.handle().clone();
@@ -114,14 +127,64 @@ fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
     if matches!(url.scheme(), "tauri" | "about" | "data" | "blob") || url.host_str() == Some("tauri.localhost") {
         return true;
     }
-    let origin = app.state::<Server>().origin.lock().unwrap().clone();
-    if let Some(origin) = origin {
-        if url.as_str().starts_with(&origin) {
-            return true;
-        }
+    if is_server_url(app, url) {
+        return true;
     }
     open_external(app, url);
     false
+}
+
+/// Whether the URL is a page of the local server.
+fn is_server_url(app: &AppHandle, url: &Url) -> bool {
+    let origin = app.state::<Server>().origin.lock().unwrap().clone();
+    origin.is_some_and(|origin| url.origin().ascii_serialization() == origin.trim_end_matches('/'))
+}
+
+/// A second window for a page the main window opens in a new tab, such as a report's standalone
+/// page. It shares the main window's web context (and so its sign-in), and the page loads into it
+/// as the opener asked. Its own links follow the main window's rules.
+fn open_page_window(app: &AppHandle, features: NewWindowFeatures) -> tauri::Result<WebviewWindow> {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    let label = format!("page-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let nav = app.clone();
+    let popup = app.clone();
+    WebviewWindowBuilder::new(
+        app,
+        label,
+        WebviewUrl::External("about:blank".parse().expect("about:blank is a URL")),
+    )
+    .title("DBober")
+    .inner_size(1100.0, 800.0)
+    .min_inner_size(600.0, 400.0)
+    .window_features(features)
+    .initialization_script(LINKS_SCRIPT)
+    .on_document_title_changed(|window, title| {
+        let _ = window.set_title(&title);
+    })
+    .on_navigation(move |url| allow_navigation(&nav, url))
+    .on_new_window(move |url, _| {
+        open_external(&popup, &url);
+        NewWindowResponse::Deny
+    })
+    .on_download(save_download)
+    .build()
+}
+
+/// Files the server sends as downloads, such as blobs, go to the Downloads folder.
+fn save_download<R: tauri::Runtime>(webview: tauri::Webview<R>, event: DownloadEvent) -> bool {
+    if let DownloadEvent::Requested { url, destination } = event {
+        let Ok(dir) = webview.app_handle().path().download_dir() else {
+            return false;
+        };
+        let name = destination
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .or_else(|| url.path_segments().and_then(|mut s| s.next_back().map(str::to_string)))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "download".to_string());
+        *destination = free_path(&dir, &name);
+    }
+    true
 }
 
 fn open_external(app: &AppHandle, url: &Url) {
