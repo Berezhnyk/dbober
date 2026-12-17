@@ -42,8 +42,8 @@ The updater only runs in release builds.
 ## Releasing
 
 The `Desktop app` workflow (`.github/workflows/desktop.yml`) runs on the same `v*` tags as the Docker image.
-It builds macOS (Apple Silicon and Intel, signed and notarized), Windows x64 and Linux x64, and uploads the
-installers and `latest.json` to a **draft** GitHub Release. Installed apps see the update only once you
+It builds macOS (Apple Silicon and Intel, signed and notarized), Windows x64, Linux x64 and an Arch Linux
+package, and uploads the installers and `latest.json` to a **draft** GitHub Release. Installed apps see the update only once you
 publish the draft.
 
 1. Bump the version in `package.json`, `apps/*/package.json` and `apps/desktop/src-tauri/Cargo.toml`. The
@@ -113,6 +113,18 @@ Release builds then install [`artifact-signing-cli`](https://github.com/levminer
 Tauri runs it on the app and the installers. Check a release with **Properties → Digital Signatures** on the
 `-setup.exe`.
 
+**AUR** (optional). The `AUR` workflow (`.github/workflows/aur.yml`) pushes the PKGBUILD from each published
+release to the AUR package `dbober-bin`. The AUR downloads the `.deb` from GitHub Releases, so the repository
+must be public.
+
+1. Create an account on [aur.archlinux.org](https://aur.archlinux.org/register) and add an SSH public key to
+   it (**My Account → SSH Public Key**), from `ssh-keygen -t ed25519 -f aur -N ""`.
+2. Repository secret `AUR_SSH_PRIVATE_KEY`: the contents of the private key file `aur`.
+
+The first push creates the package, with your account as its maintainer. Without the secret the workflow
+skips; the `.pkg.tar.zst` is still on every release. To publish an existing release, run the workflow by
+hand with its tag.
+
 ## Platforms
 
 | Platform | Installers | Updates itself |
@@ -120,5 +132,12 @@ Tauri runs it on the app and the installers. Check a release with **Properties �
 | macOS 11+ (Apple Silicon, Intel) | `.dmg` | Yes |
 | Windows 10+ x64 | `-setup.exe`, `.msi` | Yes |
 | Linux x64 | `.AppImage`, `.deb`, `.rpm` | AppImage only; `.deb`/`.rpm` update by installing the new package |
+| Arch Linux x64 | `.pkg.tar.zst`, AUR `dbober-bin` | No: pacman (or an AUR helper) updates it |
+
+On Arch Linux, install the package from the release with `sudo pacman -U dbober-bin-<version>-1-x86_64.pkg.tar.zst`,
+or from the AUR with `yay -S dbober-bin`. It is the `.deb` repackaged (`packaging/arch/PKGBUILD`), with the
+bundled Node.js moved from `/usr/bin/node` to `/usr/lib/DBober/node`, so it installs next to the `nodejs`
+package. It adds the file `/usr/lib/DBober/package-manager`, which turns the app's own updater off. To build
+it yourself on Arch: `packaging/arch/build.sh DBober_<version>_amd64.deb out`.
 
 The app identifier `app.dbober.desktop` must never change: updates and the data folder depend on it.

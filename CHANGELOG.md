@@ -5,6 +5,7 @@
 ### Added
 
 - **Stop one query without stopping the assistant.** While an assistant runs a query, a bar above the message box shows it (connection, elapsed time, SQL) with its own **Stop query** button. The assistant is told you stopped it and carries on, for example with a narrower query. Works in the connection assistant and in project conversations.
+- **Arch Linux package** for the desktop app: every release gets a `dbober-bin-<version>-1-x86_64.pkg.tar.zst` (install with `pacman -U`) and a PKGBUILD, which the new `AUR` workflow publishes to the AUR as `dbober-bin` once its SSH key is set up. pacman updates it; the app's own updater stays off in this package. The bundled Node.js lives in `/usr/lib/DBober`, so the package installs next to `nodejs`.
 
 ### Fixed
 

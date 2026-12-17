@@ -1,0 +1,71 @@
+name: AUR
+
+# Publishes the Arch Linux package to the AUR (https://aur.archlinux.org/packages/dbober-bin) when a
+# release is published. It takes the PKGBUILD that the Desktop app workflow uploaded to the release,
+# with that version and the .deb's checksum in it. Run it by hand to publish an existing release again.
+#
+# Needs the repository secret AUR_SSH_PRIVATE_KEY (see apps/desktop/README.md); without it the job
+# says so and does nothing.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish, e.g. v0.4.0
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+    steps:
+      - name: Check the setup
+        id: setup
+        run: |
+          if [ -z "$AUR_KEY" ]; then
+            echo "::notice::AUR_SSH_PRIVATE_KEY is not set, so the AUR package is not updated."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Get the PKGBUILD from the release
+        if: steps.setup.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pacman -Sy --noconfirm --needed github-cli git openssh
+          mkdir pkg
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern PKGBUILD --dir pkg
+          grep -E '^(pkgver|sha256sums)=' pkg/PKGBUILD
+
+      - name: Push to the AUR
+        if: steps.setup.outputs.skip != 'true'
+        run: |
+          install -dm700 ~/.ssh
+          printf '%s\n' "$AUR_KEY" > ~/.ssh/aur && chmod 600 ~/.ssh/aur
+          ssh-keyscan -t ed25519 aur.archlinux.org >> ~/.ssh/known_hosts
+          printf 'Host aur.archlinux.org\n  User aur\n  IdentityFile ~/.ssh/aur\n' > ~/.ssh/config
+
+          # makepkg refuses to run as root.
+          useradd --create-home builder
+          chown -R builder pkg
+          su builder -c "cd pkg && makepkg --printsrcinfo > .SRCINFO"
+
+          git clone ssh://aur@aur.archlinux.org/dbober-bin.git aur
+          cp pkg/PKGBUILD pkg/.SRCINFO aur/
+          cd aur
+          git config user.name "DBober release"
+          git config user.email "noreply@github.com"
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "The AUR already has this version."
+            exit 0
+          fi
+          git commit -m "Update to ${TAG#v}"
+          git push origin HEAD:master
