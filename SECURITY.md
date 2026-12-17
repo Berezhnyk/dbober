@@ -8,7 +8,7 @@ You'll get an answer within a week. Fixes are released as a new version and note
 
 ## Supported versions
 
-Only the latest release gets security fixes. Update with `docker pull ghcr.io/berezhnyk/dbober:latest` (or `git pull && docker compose up -d --build`); your data stays in the `dbober-data` volume.
+Only the latest release gets security fixes. Update with `docker pull ghcr.io/berezhnyk/dbober:latest` (or `git pull && docker compose up -d --build`); your data stays in the `dbober-data` volume. The desktop app offers updates itself; the `.deb`, `.rpm` and Arch packages update through your package manager or by installing the new release.
 
 ## What DBober protects, and how
 
