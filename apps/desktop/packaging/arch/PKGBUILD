@@ -1,0 +1,47 @@
+# Maintainer: Ivan Berezhnyk
+#
+# DBober for Arch Linux, repackaged from the .deb on GitHub Releases. The desktop workflow fills in
+# pkgver and sha256sums for each release, builds the package and uploads it with this file and its
+# .SRCINFO; see apps/desktop/README.md. pacman updates it: the app's own updater stays off.
+pkgname=dbober-bin
+pkgver=0.4.0
+pkgrel=1
+pkgdesc="A lightweight database client with an AI assistant"
+arch=('x86_64')
+url="https://dbober.app"
+license=('Apache-2.0')
+depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'cairo' 'gdk-pixbuf2' 'glib2' 'dbus' 'gstreamer'
+         'hicolor-icon-theme' 'gcc-libs' 'glibc')
+optdepends=('gnome-keyring: keeps the connection encryption key in the login keyring'
+            'kwallet: keeps the connection encryption key in KWallet')
+provides=('dbober')
+conflicts=('dbober')
+options=('!strip' '!debug')
+source=("DBober_${pkgver}_amd64.deb::https://github.com/Berezhnyk/dbober/releases/download/v${pkgver}/DBober_${pkgver}_amd64.deb")
+noextract=("DBober_${pkgver}_amd64.deb")
+sha256sums=('SKIP')
+
+prepare() {
+  rm -rf deb && mkdir deb
+  bsdtar -xOf "DBober_${pkgver}_amd64.deb" 'data.tar*' | bsdtar -xf - -C deb
+}
+
+package() {
+  cd deb
+  install -dm755 "$pkgdir/usr"
+  cp -a usr/lib usr/share "$pkgdir/usr/"
+
+  # The .deb puts the bundled Node.js at /usr/bin/node, which belongs to the nodejs package. Keep
+  # both binaries with the resources instead: DBober finds Node.js next to its own executable, and
+  # its resources in /usr/lib/DBober.
+  install -Dm755 usr/bin/dbober-desktop "$pkgdir/usr/lib/DBober/dbober-desktop"
+  install -Dm755 usr/bin/node "$pkgdir/usr/lib/DBober/node"
+  install -dm755 "$pkgdir/usr/bin"
+  ln -s /usr/lib/DBober/dbober-desktop "$pkgdir/usr/bin/dbober-desktop"
+
+  # Tells DBober that pacman updates it, so it does not offer its own updates.
+  echo "pacman" > "$pkgdir/usr/lib/DBober/package-manager"
+
+  install -Dm644 "$pkgdir/usr/lib/DBober/server/main.mjs.LEGAL.txt" \
+    "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-NOTICES.txt"
+}

@@ -102,7 +102,7 @@ fn main() {
                         if let Some(window) = handle.get_webview_window("main") {
                             let _ = window.navigate(url);
                         }
-                        if !cfg!(debug_assertions) {
+                        if !cfg!(debug_assertions) && !updated_by_package_manager(&handle) {
                             watch_for_updates(handle);
                         }
                     }
@@ -400,6 +400,16 @@ fn startup_failed(app: &AppHandle, error: &str) {
         .title("DBober")
         .kind(MessageDialogKind::Error)
         .show(move |_| handle.exit(1));
+}
+
+/// True when a distribution package (the Arch Linux one) installed DBober: its package manager
+/// updates it, and the built-in updater, which installs `.deb` files with dpkg, must stay out.
+/// Such packages add the marker file `package-manager` next to the app's resources.
+fn updated_by_package_manager(app: &AppHandle) -> bool {
+    app.path()
+        .resource_dir()
+        .map(|dir| dir.join("package-manager").exists())
+        .unwrap_or(false)
 }
 
 /// Checks GitHub Releases now and then once a day; asks before installing anything.
