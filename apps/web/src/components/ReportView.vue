@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { api, type KnowledgeItem, type KnowledgeKind, type Project, type Report, type ReportParam, type ReportSpec, type ReportVersionSummary, type ReportWidget } from "../lib/api.ts";
 import { closeTab, errorText, loadProjects, openProjectTab, state, toast } from "../lib/state.ts";
 import Icon from "./Icon.vue";
@@ -80,6 +80,56 @@ void load();
 function refresh() {
   refreshKey.value++;
   updatedAt.value = new Date();
+}
+
+/**
+ * Fetches the report again and runs its widgets, so a version saved elsewhere (a conversation,
+ * another window) shows. While it is being edited, the draft is kept and nothing changes.
+ * With `onlyIfChanged`, nothing runs unless there is a new version.
+ */
+const reloading = ref(false);
+async function reload(onlyIfChanged = false) {
+  if (editing.value || reloading.value) {
+    if (editing.value && !onlyIfChanged) toast("Save or cancel your edits to see the latest version.");
+    return;
+  }
+  reloading.value = true;
+  try {
+    if (onlyIfChanged) {
+      const { report: latest } = await api.reports.get(props.reportId);
+      if (latest.version === report.value?.version || editing.value) return;
+    }
+    const before = report.value?.version;
+    await load();
+    if (report.value && report.value.version !== before) viewing.value = null;
+    refresh();
+  } catch {
+    // A failed check leaves the page as it is; the next one tries again.
+  } finally {
+    reloading.value = false;
+  }
+}
+
+// In a tab: opening the report again shows its latest version.
+watch(
+  () => state.tabs.find((t) => t.id === props.tabId)?.reportReload,
+  (n, old) => {
+    if (n && n !== old) void reload();
+  },
+);
+
+// On its own page (a browser tab or a desktop window): coming back to it shows a newer version.
+if (props.standalone) {
+  const onVisible = () => {
+    if (document.visibilityState === "visible") void reload(true);
+  };
+  const onFocus = () => void reload(true);
+  document.addEventListener("visibilitychange", onVisible);
+  window.addEventListener("focus", onFocus);
+  onBeforeUnmount(() => {
+    document.removeEventListener("visibilitychange", onVisible);
+    window.removeEventListener("focus", onFocus);
+  });
 }
 
 function startEdit() {
@@ -248,7 +298,7 @@ const standaloneUrl = computed(() => `/r/${props.reportId}`);
           </template>
           <template v-else>
             <span class="faint small">Updated {{ updatedLabel }}</span>
-            <button class="btn btn--ghost btn--sm" type="button" title="Run every widget again" @click="refresh"><Icon name="refresh" :size="14" /> Refresh</button>
+            <button class="btn btn--ghost btn--sm" type="button" title="Load the latest version and run every widget again" :disabled="reloading" @click="reload()"><Icon name="refresh" :size="14" /> Refresh</button>
             <label class="sr-only" :for="`versions-${reportId}`">Version</label>
             <select :id="`versions-${reportId}`" class="select select--sm" :value="viewing?.version ?? report.version" @change="showVersion(Number(($event.target as HTMLSelectElement).value))">
               <option v-for="v in versions" :key="v.version" :value="v.version">v{{ v.version }}{{ v.version === report.version ? " (current)" : "" }} · {{ v.message || "—" }}</option>

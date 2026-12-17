@@ -26,6 +26,8 @@ export interface Tab {
   /** Project and report tabs have no connection ("" in connectionId). */
   projectId?: string;
   reportId?: string;
+  /** Report tabs: goes up each time the report is opened again, so the tab shows its latest version. */
+  reportReload?: number;
   section?: ProjectSection;
   /** Project tabs: the open conversation. */
   sessionId?: string;
@@ -320,6 +322,8 @@ export function openProjectTab(projectId: string, section: ProjectSection = "ove
 export function openReportTab(reportId: string, projectId: string, title: string) {
   const existing = state.tabs.find((t) => t.kind === "report" && t.reportId === reportId);
   if (existing) {
+    // Opening it again, e.g. after a conversation changed it, shows the latest version.
+    existing.reportReload = (existing.reportReload ?? 0) + 1;
     state.activeTabId = existing.id;
     return existing;
   }
