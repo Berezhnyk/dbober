@@ -1,8 +1,10 @@
 name: Desktop app
 
-# Builds DBober for macOS (Apple Silicon and Intel), Windows and Linux.
+# Builds DBober for macOS (Apple Silicon and Intel), Windows and Linux, and an Arch Linux package
+# made from the Linux .deb.
 # - a tag v1.2.3 builds signed installers and uploads them, with the updater's latest.json, to a
 #   draft GitHub Release; publishing that draft is what makes installed apps offer the update
+#   (and, with the AUR set up, updates the AUR package: see aur.yml)
 # - pull requests that touch the app build unsigned installers, to catch build breaks
 #
 # Repository settings this needs for a release (see apps/desktop/README.md):
@@ -164,6 +166,16 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
         run: pnpm tauri build --ci ${{ runner.os != 'macOS' && '--no-sign' || '' }} --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.ci.conf.json
 
+      # The Arch Linux package is made from this .deb, in the arch job below.
+      - name: Keep the .deb for the Arch Linux package
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb-for-arch
+          path: apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/deb/*.deb
+          retention-days: 1
+          if-no-files-found: error
+
       - name: Keep the installers
         if: env.RELEASE != 'true'
         uses: actions/upload-artifact@v4
@@ -178,3 +190,45 @@ jobs:
             apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/rpm/*.rpm
           retention-days: 7
           if-no-files-found: warn
+
+  arch:
+    name: Arch Linux
+    needs: build
+    # The Linux build is enough: a failed macOS or Windows build does not hold this back.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: deb-for-arch
+          path: deb
+
+      # makepkg refuses to run as root.
+      - name: Build the package
+        run: |
+          useradd --create-home builder
+          chown -R builder deb
+          mkdir out && chown builder out
+          su builder -c "apps/desktop/packaging/arch/build.sh deb/DBober_*_amd64.deb out"
+          ls -l out
+
+      - name: Keep the package
+        if: env.RELEASE != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dbober-arch
+          path: out/*.pkg.tar.zst
+          retention-days: 7
+
+      # The PKGBUILD goes along: the AUR workflow publishes it when the release is published.
+      - name: Upload to the draft release
+        if: env.RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pacman -Sy --noconfirm --needed github-cli
+          gh release upload "$GITHUB_REF_NAME" out/*.pkg.tar.zst out/PKGBUILD --repo "$GITHUB_REPOSITORY" --clobber
