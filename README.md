@@ -2,14 +2,14 @@
 
 A lightweight web client for MySQL, Azure Storage and Delta Lake, with an AI assistant built in.
 
-- **Connections**: save as many MySQL servers and Azure Storage accounts as you like. Passwords are encrypted on the server (AES-256-GCM) and never sent back to the browser or the assistant. Colour-tag them, and mark production as read-only.
+- **Connections**: save as many MySQL servers, Azure Storage accounts and Delta lakes as you like. Passwords are encrypted on the server (AES-256-GCM) and never sent back to the browser or the assistant. Colour-tag them, and mark production as read-only.
 - **Browse and edit**: a schema tree, a fast data grid with filters, sorting and paging, inline editing, and structure editing (columns, indexes, foreign keys, create/rename/drop) that always shows the SQL before it runs.
 - **Query**: a CodeMirror editor with MySQL highlighting and schema autocomplete, multiple result sets, cancel, history, saved queries, CSV/JSON export.
 - **Relations**: an ER diagram of each database from its foreign keys, with focus on one table and its neighbours.
 - **Azure Storage**: connect with a connection string, an account key, a SAS token or Microsoft Entra ID. Browse and edit **Tables** (OData filters, typed properties), **Blobs** (folders, preview, upload, download) and **Queues** (peek, send, dequeue, clear).
 - **Delta Lake** (read-only): point DBober at a folder or bucket of Delta tables (local, S3, MinIO, R2, Azure, Google Cloud Storage) and query them with SQL through an embedded DuckDB. Browse rows, see each table's commit history, and read any earlier version (time travel).
 - **Projects**: group connections into a project, describe what the data means in a versioned YAML **semantic model**, ask questions in project **conversations**, and keep the answers as **reports**: standalone pages of KPI labels, charts, tables and text that re-run their queries when opened.
-- **Assistant**: [klymbak](https://github.com/klymbak/klymbak) runs an agent with database tools. It reads your schema, writes and explains queries, fixes failing ones, and can change data, but every change waits for you to approve the exact SQL (which you can edit first). It never writes to read-only connections.
+- **Assistant**: [klymbak](https://github.com/klymbak/klymbak) runs an agent with database tools. It reads your schema, writes and explains queries, fixes failing ones, and can change data, but every change waits for you to approve the exact SQL (which you can edit first). It never writes to read-only connections. A long query can be stopped on its own while the assistant carries on.
 
 ![A report made of KPI labels and charts](docs/screenshots/project-report.png)
 ![Query editor, dark theme](docs/screenshots/query-dark.png)
@@ -54,7 +54,9 @@ The demo profile also starts [Azurite](https://github.com/Azure/Azurite), the Az
 
 ## Desktop app
 
-DBober also runs as a desktop app for macOS (Apple Silicon and Intel), Windows and Linux, with no Docker. Download it from [GitHub Releases](https://github.com/Berezhnyk/dbober/releases). It runs the same server on your computer, keeps its data in your user folder, reaches a MySQL on your machine as `localhost`, and updates itself when a new release is published. Add a model key for the assistant under **AI models** (the key button at the top right).
+DBober also runs as a desktop app for macOS (Apple Silicon and Intel), Windows and Linux, with no Docker. Download it from [GitHub Releases](https://github.com/Berezhnyk/dbober/releases). It runs the same server on your computer, keeps its data in your user folder, reaches a MySQL on your machine as `localhost`, and updates itself when a new release is published. Add a model key for the assistant under **AI models** (the key button at the top right). A report's **Open as a standalone page** opens it in a new DBober window, and links to other sites open in your browser.
+
+On Linux there are an `.AppImage`, a `.deb`, an `.rpm` and, for Arch Linux, a `dbober-bin` package (`sudo pacman -U dbober-bin-<version>-1-x86_64.pkg.tar.zst`, or `dbober-bin` from the AUR). pacman updates the Arch package; the app's own updater is off there.
 
 How it is built and released: [apps/desktop/README.md](apps/desktop/README.md).
 
@@ -77,6 +79,8 @@ A **Delta Lake** connection reads [Delta tables](https://delta.io) through an em
 - **Querying**: DuckDB SQL in the query tab (`SELECT`, `DESCRIBE`, `SUMMARIZE`, `PIVOT`, `EXPLAIN`). Each table is a view, so `SELECT * FROM orders` and `FROM sales.orders` work. Writes, `ATTACH`, `COPY`, `INSTALL` and reading files outside the lake are refused.
 - **History and time travel**: the **History** tab lists each commit (operation, who, when, rows added and removed). Open any version's data, a query for it, or a comparison with the version before. In a query, `delta_scan('<table path>', version => 3)` reads an earlier version.
 - **Projects and assistants**: Delta connections work in semantic models, reports and conversations like MySQL ones, in DuckDB SQL. The assistant also has a `delta_history` tool.
+
+![The History tab of a Delta table, with buttons to open each version](docs/screenshots/delta-history.png)
 
 The Docker image includes the DuckDB extensions and a demo lake: add a Delta Lake connection and press **Use the demo lake**. The desktop app downloads the extensions (about 45 MB) the first time you open a Delta connection.
 
@@ -207,7 +211,7 @@ A report is a page of widgets, each backed by one read-only query on a project c
 | Table | The query's rows, paged |
 | Text | Markdown, with `{{column}}` values from its query |
 
-Reports can have **parameters** (dates, text, numbers or a list) used in queries as `{{name}}`; viewers change them in a filter bar and the values are escaped. Reports store queries, not data, so they are always current. Every edit, by hand or by the assistant, is a new **version** you can view and restore. Open a report in a tab, or on its own page at `/r/<id>` (behind the same password as the app). **Export PDF**, in the tab or on that page, downloads the report as an A4 PDF with its charts, laid out at a fixed width and broken between widgets; **Print** on that page uses the browser instead. The sample reports are [demo/projects/shop-report.json](demo/projects/shop-report.json) and [demo/projects/fleet-report.json](demo/projects/fleet-report.json). In an Azure filter, `{{name}}` becomes an OData literal (`'text'`, a number, or `datetime'…'` for dates).
+Reports can have **parameters** (dates, text, numbers or a list) used in queries as `{{name}}`; viewers change them in a filter bar and the values are escaped. Reports store queries, not data, so they are always current. Every edit, by hand or by the assistant, is a new **version** you can view and restore. Open a report in a tab, or on its own page at `/r/<id>` (behind the same password as the app). Opening a report again, or pressing **Refresh**, loads its latest version (a draft you are editing is kept), and a report on its own page loads a newer version when you come back to it. **Export PDF**, in the tab or on that page, downloads the report as an A4 PDF with its charts, laid out at a fixed width and broken between widgets; **Print** on that page uses the browser instead. The sample reports are [demo/projects/shop-report.json](demo/projects/shop-report.json) and [demo/projects/fleet-report.json](demo/projects/fleet-report.json). In an Azure filter, `{{name}}` becomes an OData literal (`'text'`, a number, or `datetime'…'` for dates).
 
 ![The semantic model editor comparing two versions](docs/screenshots/project-model-diff.png)
 ![A report on its own page, dark theme](docs/screenshots/report-standalone-dark.png)
@@ -289,7 +293,7 @@ The assistant sees what you have open (connection, database, table, or the SQL i
 | Azure: `list_storage`, `query_entities`, `list_blobs`, `read_blob` (text, up to 64 KB), `peek_messages` | No |
 | Azure: `save_entity`, `delete_entity`, `write_blob`, `delete_blob`, `send_message`, `remove_messages`, `manage_storage` | Always; entity JSON, blob content and message text are editable on the card; denied on read-only connections |
 
-Query results go to your screen as tables; the model reads a compact text version. "Explain", "Fix with AI" and "Ask AI" buttons around the app send it the right context.
+Query results go to your screen as tables; the model reads a compact text version. While a query runs, a bar above the message box shows it (connection, elapsed time, SQL) with a **Stop query** button: the query stops, the assistant is told and carries on, for example with a narrower query. The chat's own **Stop** stops the running query too. This works in project conversations as well. "Explain", "Fix with AI" and "Ask AI" buttons around the app send it the right context.
 
 Project conversations use a second agent, mounted at `/api/insights`, whose tools only reach the project's own connections:
 
@@ -324,7 +328,7 @@ apps/server   Node 22 + Hono API, mysql2, the Azure Storage SDKs, DuckDB (Delta 
 apps/web      Vue 3 + Vite UI: CodeMirror 6, Vue Flow + dagre, ECharts, @klymbak/vue
 demo/         the sample "shop" schema for the demo MySQL, the sample project's model and report, and a
               demo Delta lake (demo/delta, made by generate.py)
-docs/         the design system
+docs/         the design system and the screenshots in this README
 ```
 
 The server runs TypeScript directly with Node's type stripping, so there is no build step for it. The design tokens and component rules are in [docs/design-system.md](docs/design-system.md).
