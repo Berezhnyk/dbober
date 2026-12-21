@@ -113,6 +113,8 @@ export interface ConnectionInput {
   password?: string;
   database?: string;
   color: ConnectionColor;
+  /** Free-form labels; the sidebar groups connections by them. Omitted means none. */
+  tags?: string[];
   readOnly: boolean;
   /** The assistants may read this connection (and so send what they read to the model provider). Default true. */
   assistant?: boolean;
@@ -124,8 +126,9 @@ export interface ConnectionInput {
 }
 
 /** A saved connection as the API returns it: never with its password. */
-export interface Connection extends Omit<ConnectionInput, "password" | "kind" | "assistant"> {
+export interface Connection extends Omit<ConnectionInput, "password" | "kind" | "assistant" | "tags"> {
   kind: ConnectionKind;
+  tags: string[];
   assistant: boolean;
   id: string;
   hasPassword: boolean;

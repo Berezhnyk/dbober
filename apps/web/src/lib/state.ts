@@ -96,7 +96,7 @@ export const state = reactive({
   schemas: {} as Record<string, Relations>,
   toasts: [] as Toast[],
   paletteOpen: false,
-  connectionDialog: null as null | { mode: "create" } | { mode: "edit"; connection: Connection },
+  connectionDialog: null as null | { mode: "create"; tags?: string[] } | { mode: "edit"; connection: Connection },
   backupDialog: null as null | "export" | "import",
   aiKeysDialog: false,
   createTableDialog: null as null | { connectionId: string; database: string },

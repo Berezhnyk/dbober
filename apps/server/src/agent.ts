@@ -98,6 +98,7 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
         user: c.kind === "mysql" ? c.user : "",
         database: c.database ?? "",
         read_only: c.readOnly ? "yes" : "no",
+        tags: c.tags.join(", "),
       }));
       return {
         text:

@@ -16,7 +16,8 @@ import { errorText, loadConnections, refreshSchema, state, toast } from "../lib/
 import Icon from "./Icon.vue";
 import Modal from "./Modal.vue";
 
-const props = defineProps<{ connection?: Connection }>();
+/** tags: starting tags for a new connection, such as the group it was added from. */
+const props = defineProps<{ connection?: Connection; tags?: string[] }>();
 const emit = defineEmits<{ close: [] }>();
 
 const editing = computed(() => Boolean(props.connection));
@@ -32,6 +33,8 @@ const form = reactive({
   keepPassword: Boolean(c?.hasPassword),
   database: c?.database ?? "",
   color: (c?.color ?? "none") as ConnectionColor,
+  tags: [...(c?.tags ?? props.tags ?? [])],
+  tagDraft: "",
   readOnly: c?.readOnly ?? false,
   assistant: c?.assistant ?? true,
   sslEnabled: c?.ssl.enabled ?? false,
@@ -78,6 +81,46 @@ function parseTables(text: string): DeltaTableRef[] {
       const dot = left.indexOf(".");
       return dot > 0 ? { schema: left.slice(0, dot), name: left.slice(dot + 1), path } : { name: left, path };
     });
+}
+
+// Tags ---------------------------------------------------------------------------
+
+/** Tags on other connections, offered as suggestions. */
+const knownTags = computed(() => {
+  const byKey = new Map<string, string>();
+  for (const other of state.connections) for (const t of other.tags ?? []) if (!byKey.has(t.toLowerCase())) byKey.set(t.toLowerCase(), t);
+  const chosen = new Set(form.tags.map((t) => t.toLowerCase()));
+  return [...byKey.values()].filter((t) => !chosen.has(t.toLowerCase())).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+});
+
+/** Adds the typed tag(s); a comma separates several. An existing tag's spelling wins. */
+function addTags(text: string) {
+  for (const raw of text.split(",")) {
+    const typed = raw.replace(/\s+/g, " ").trim().slice(0, 40);
+    if (!typed) continue;
+    const tag = knownTags.value.find((t) => t.toLowerCase() === typed.toLowerCase()) ?? typed;
+    if (!form.tags.some((t) => t.toLowerCase() === tag.toLowerCase())) form.tags.push(tag);
+  }
+  form.tagDraft = "";
+}
+
+function onTagKey(event: KeyboardEvent) {
+  if ((event.key === "Enter" || event.key === ",") && form.tagDraft.trim()) {
+    event.preventDefault();
+    addTags(form.tagDraft);
+  } else if (event.key === "Backspace" && !form.tagDraft && form.tags.length) {
+    form.tags.pop();
+  }
+}
+
+function onTagInput() {
+  if (form.tagDraft.includes(",")) addTags(form.tagDraft);
+  // Picking a suggestion from the list fills the whole value.
+  else if (knownTags.value.some((t) => t === form.tagDraft)) addTags(form.tagDraft);
+}
+
+function allTags() {
+  return form.tagDraft.trim() ? [...form.tags, ...form.tagDraft.split(",").map((t) => t.trim()).filter(Boolean)] : form.tags;
 }
 
 // A new connection tagged as production starts with the assistant off, until the person chooses.
@@ -234,6 +277,7 @@ function input(): ConnectionInput {
       user: "",
       password: lakeSecretLabel.value ? (keep ? undefined : form.password.trim()) : "",
       color: form.color,
+      tags: allTags(),
       readOnly: true,
       assistant: form.assistant,
       ssl: { enabled: false },
@@ -266,6 +310,7 @@ function input(): ConnectionInput {
       // No secret field (Entra default chain, managed identity): clear any old secret.
       password: secretLabel.value ? (keep ? undefined : form.password.trim()) : "",
       color: form.color,
+      tags: allTags(),
       readOnly: form.readOnly,
       assistant: form.assistant,
       ssl: { enabled: false },
@@ -289,6 +334,7 @@ function input(): ConnectionInput {
     password: editing.value && form.keepPassword && !form.password ? undefined : form.password,
     database: form.database.trim() || undefined,
     color: form.color,
+    tags: allTags(),
     readOnly: form.readOnly,
     assistant: form.assistant,
     ssl: { enabled: form.sslEnabled, rejectUnauthorized: form.sslVerify, ca: form.sslCa || undefined, allowPublicKeyRetrieval: form.publicKey },
@@ -608,6 +654,34 @@ async function save() {
           </span>
         </label>
       </div>
+      <div class="field">
+        <label for="connection-tags" class="field__label">Tags <span class="faint">(optional, groups connections in the sidebar)</span></label>
+        <div class="tags input" @click="($refs.tagInput as HTMLInputElement | undefined)?.focus()">
+          <span v-for="(t, i) in form.tags" :key="t" class="tag-chip">
+            <Icon name="tag" :size="11" />
+            {{ t }}
+            <button type="button" class="tag-chip__remove" :aria-label="`Remove tag ${t}`" @click.stop="form.tags.splice(i, 1)">
+              <Icon name="x" :size="11" />
+            </button>
+          </span>
+          <input
+            id="connection-tags"
+            ref="tagInput"
+            v-model="form.tagDraft"
+            class="tags__input"
+            list="connection-tag-options"
+            spellcheck="false"
+            autocomplete="off"
+            :placeholder="form.tags.length ? '' : 'production, client A, …'"
+            @keydown="onTagKey"
+            @input="onTagInput"
+            @blur="addTags(form.tagDraft)"
+          />
+          <datalist id="connection-tag-options">
+            <option v-for="t in knownTags" :key="t" :value="t" />
+          </datalist>
+        </div>
+      </div>
       <label class="check ai-access">
         <input v-model="form.assistant" type="checkbox" @change="assistantTouched = true" />
         <span>
@@ -699,6 +773,62 @@ async function save() {
 }
 .ai-access {
   align-items: flex-start;
+}
+.field__label {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  height: auto;
+  min-height: var(--control-height);
+  padding: 3px var(--space-1);
+  cursor: text;
+}
+.tags:focus-within {
+  border-color: var(--color-accent);
+}
+.tags__input {
+  flex: 1;
+  min-width: 120px;
+  height: 24px;
+  padding: 0 var(--space-1);
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 2px 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+}
+.tag-chip__remove {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+.tag-chip__remove:hover {
+  background: var(--color-surface-selected);
+  color: var(--color-text);
 }
 .ai-access input {
   margin-top: 2px;
