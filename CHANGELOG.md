@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Group connections by tags.** Give a connection one or more tags (such as `production`, `staging` or a client's name) in its dialog, and the sidebar groups connections under their tags, A to Z, with **Untagged** last. A connection with several tags shows in each group. Groups fold away and stay folded; a group's **+** adds a connection that starts with its tag. Tags travel in backups and the assistant sees them in its connection list.
+
 ## 0.4.1
 
 ### Added

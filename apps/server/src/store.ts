@@ -173,6 +173,7 @@ export class Store {
     if (!columns.has("azure")) this.db.exec("ALTER TABLE connections ADD COLUMN azure TEXT");
     if (!columns.has("delta")) this.db.exec("ALTER TABLE connections ADD COLUMN delta TEXT");
     if (!columns.has("assistant")) this.db.exec("ALTER TABLE connections ADD COLUMN assistant INTEGER NOT NULL DEFAULT 1");
+    if (!columns.has("tags")) this.db.exec("ALTER TABLE connections ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'");
   }
 
   close() {
@@ -224,8 +225,8 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, tags, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -242,6 +243,7 @@ export class Store {
         JSON.stringify(input.ssl ?? { enabled: false }),
         input.azure ? JSON.stringify(input.azure) : null,
         input.delta ? JSON.stringify(input.delta) : null,
+        JSON.stringify(input.tags ?? []),
         now,
         now,
       );
@@ -253,7 +255,7 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `UPDATE connections SET name = ?, host = ?, port = ?, user = ?, database = ?, color = ?, read_only = ?, assistant = ?, ssl = ?, azure = ?, delta = ?, updated_at = ?
+        `UPDATE connections SET name = ?, host = ?, port = ?, user = ?, database = ?, color = ?, read_only = ?, assistant = ?, ssl = ?, azure = ?, delta = ?, tags = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -268,6 +270,7 @@ export class Store {
         JSON.stringify(input.ssl ?? { enabled: false }),
         input.azure ? JSON.stringify(input.azure) : null,
         input.delta ? JSON.stringify(input.delta) : null,
+        JSON.stringify(input.tags ?? []),
         now,
         id,
       );
@@ -285,8 +288,8 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, created_at, updated_at)
-         SELECT ?, kind, ?, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, ?, ? FROM connections WHERE id = ?`,
+        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, tags, created_at, updated_at)
+         SELECT ?, kind, ?, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, tags, ?, ? FROM connections WHERE id = ?`,
       )
       .run(copyId, name?.trim() || this.copyName("connections", source.name), now, now, id);
     return this.getConnection(copyId);
@@ -727,6 +730,7 @@ function toConnection(r: Row): Connection {
     hasPassword: typeof r.password === "string" && r.password.length > 0,
     database: (r.database as string | null) ?? undefined,
     color: (r.color as Connection["color"]) ?? "none",
+    tags: readTags(r.tags),
     readOnly: Number(r.read_only) === 1,
     assistant: r.assistant === undefined || r.assistant === null || Number(r.assistant) === 1,
     ssl: JSON.parse(String(r.ssl ?? '{"enabled":false}')) as SslOptions,
@@ -735,6 +739,15 @@ function toConnection(r: Row): Connection {
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };
+}
+
+function readTags(value: unknown): string[] {
+  try {
+    const tags = JSON.parse(String(value ?? "[]")) as unknown;
+    return Array.isArray(tags) ? tags.filter((t): t is string => typeof t === "string" && t.length > 0) : [];
+  } catch {
+    return [];
+  }
 }
 
 function toSaved(r: Row): SavedQuery {

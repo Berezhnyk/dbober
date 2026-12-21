@@ -338,6 +338,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
     <ConnectionDialog
       v-if="state.connectionDialog"
       :connection="state.connectionDialog.mode === 'edit' ? state.connectionDialog.connection : undefined"
+      :tags="state.connectionDialog.mode === 'create' ? state.connectionDialog.tags : undefined"
       @close="state.connectionDialog = null"
     />
     <CreateTableDialog v-if="state.createTableDialog" v-bind="state.createTableDialog" @close="state.createTableDialog = null" />

@@ -51,6 +51,73 @@ async function toggleDatabase(c: Connection, db: string) {
   }
 }
 
+// Tag groups ------------------------------------------------------------------------
+
+interface TagGroup {
+  key: string;
+  /** Null for the "Untagged" group. */
+  tag: string | null;
+  /** Empty when no connection has tags: then the list shows without group headers. */
+  label: string;
+  connections: Connection[];
+}
+
+/** Connections grouped by tag, A to Z, untagged last. A connection with several tags shows under each. */
+const groups = computed<TagGroup[]>(() => {
+  const byTag = new Map<string, { tag: string; connections: Connection[] }>();
+  const untagged: Connection[] = [];
+  for (const c of state.connections) {
+    const tags = c.tags ?? [];
+    if (!tags.length) untagged.push(c);
+    for (const tag of tags) {
+      const key = tag.toLowerCase();
+      if (!byTag.has(key)) byTag.set(key, { tag, connections: [] });
+      byTag.get(key)!.connections.push(c);
+    }
+  }
+  if (!byTag.size) return [{ key: "all", tag: null, label: "", connections: state.connections }];
+  const tagged = [...byTag.values()]
+    .sort((a, b) => a.tag.localeCompare(b.tag, undefined, { sensitivity: "base", numeric: true }))
+    .map((g) => ({ key: `t:${g.tag.toLowerCase()}`, tag: g.tag, label: g.tag, connections: g.connections }));
+  return untagged.length ? [...tagged, { key: "untagged", tag: null, label: "Untagged", connections: untagged }] : tagged;
+});
+
+/** Groups are open unless closed; the closed ones are kept with the other tree state. */
+function collapseKey(g: TagGroup) {
+  return `x:${g.key}`;
+}
+
+function isCollapsed(g: TagGroup) {
+  return Boolean(g.label) && state.expanded.has(collapseKey(g));
+}
+
+function toggleTagGroup(g: TagGroup) {
+  const key = collapseKey(g);
+  if (state.expanded.has(key)) state.expanded.delete(key);
+  else state.expanded.add(key);
+}
+
+function tagMenu(event: MouseEvent, g: TagGroup) {
+  if (!g.label) return;
+  const others = groups.value.filter((o) => o.label && o.key !== g.key);
+  openMenu(event, [
+      ...(g.tag ? [{ label: `New connection tagged ${g.tag}`, icon: "plus", run: () => (state.connectionDialog = { mode: "create", tags: [g.tag!] }) }] : []),
+      { label: isCollapsed(g) ? "Expand group" : "Collapse group", icon: isCollapsed(g) ? "chevronDown" : "chevronRight", run: () => toggleTagGroup(g) },
+      ...(others.length
+        ? [
+            {
+              label: "Collapse other groups",
+              icon: "chevronRight",
+              run: () => {
+                state.expanded.delete(collapseKey(g));
+                for (const o of others) state.expanded.add(collapseKey(o));
+              },
+            },
+          ]
+        : []),
+  ]);
+}
+
 // Open nodes load their children on start.
 for (const key of state.expanded) {
   const [kind, id, ...rest] = key.split(":");
@@ -219,8 +286,28 @@ function formatRows(n: number | null) {
         </button>
       </p>
 
-      <ul class="tree__list" role="group">
-        <li v-for="c in state.connections" :key="c.id" role="treeitem" :aria-expanded="isOpen(`c:${c.id}`)">
+      <template v-for="g in groups" :key="g.key">
+        <div v-if="g.label" class="node node--group" @contextmenu="tagMenu($event, g)">
+          <button class="node__main" type="button" :aria-expanded="!isCollapsed(g)" @click="toggleTagGroup(g)">
+            <Icon :name="isCollapsed(g) ? 'chevronRight' : 'chevronDown'" :size="12" class="node__chevron" />
+            <Icon name="tag" :size="13" class="node__icon" />
+            <span class="node__name">{{ g.label }}</span>
+            <span class="node__meta">{{ g.connections.length }}</span>
+          </button>
+          <button
+            v-if="g.tag"
+            class="node__more btn btn--ghost btn--icon btn--sm"
+            type="button"
+            :title="`New connection tagged ${g.tag}`"
+            :aria-label="`New connection tagged ${g.tag}`"
+            @click="state.connectionDialog = { mode: 'create', tags: [g.tag] }"
+          >
+            <Icon name="plus" />
+          </button>
+          <span v-else class="node__spacer" aria-hidden="true" />
+        </div>
+      <ul v-if="!isCollapsed(g)" class="tree__list" :class="{ 'tree__list--grouped': g.label }" role="group" :aria-label="g.label || undefined">
+        <li v-for="c in g.connections" :key="c.id" role="treeitem" :aria-expanded="isOpen(`c:${c.id}`)">
           <div class="node node--connection" :data-color="c.color" @contextmenu="connectionMenu($event, c)">
             <button class="node__main" type="button" @click="toggleConnection(c)">
               <Icon :name="isOpen(`c:${c.id}`) ? 'chevronDown' : 'chevronRight'" :size="12" class="node__chevron" />
@@ -327,6 +414,7 @@ function formatRows(n: number | null) {
           </ul>
         </li>
       </ul>
+      </template>
     </div>
 
     <Teleport to="body">
@@ -443,6 +531,23 @@ function formatRows(n: number | null) {
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+.node--group .node__name {
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-strong);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.node--group .node__icon {
+  color: var(--color-text-faint);
+}
+.node__spacer {
+  flex: none;
+  width: var(--control-height-sm);
+}
+.tree__list--grouped {
+  margin-left: var(--space-2);
 }
 .node--db .node__main {
   padding-left: 22px;
