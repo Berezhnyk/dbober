@@ -4,7 +4,7 @@
 # pkgver and sha256sums for each release, builds the package and uploads it with this file and its
 # .SRCINFO; see apps/desktop/README.md. pacman updates it: the app's own updater stays off.
 pkgname=dbober-bin
-pkgver=0.4.8
+pkgver=0.4.9
 pkgrel=1
 pkgdesc="A lightweight database client with an AI assistant"
 arch=('x86_64')
