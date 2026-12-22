@@ -53,6 +53,7 @@ export const PATHS = {
   chart: "M2.5 2.5v11h11M5 10.5 7.5 7.5 9.5 9l3-4",
   layers: "M8 2 14 5 8 8 2 5zM2 8l6 3 6-3M2 11l6 3 6-3",
   report: "M3.5 2h9v12h-9zM5.5 11V9M8 11V6.5M10.5 11V8",
+  logs: "M3 2.5h10v11H3zM5.5 5.5h.01M7.5 5.5h3M5.5 8h.01M7.5 8h3M5.5 10.5h.01M7.5 10.5h3",
   grip: "M6 4h.01M10 4h.01M6 8h.01M10 8h.01M6 12h.01M10 12h.01",
   arrowDown: "M8 3v10M4 9l4 4 4-4",
   external: "M9 2.5h4.5V7M13.5 2.5 7.5 8.5M11.5 9.5v4h-9v-9h4",

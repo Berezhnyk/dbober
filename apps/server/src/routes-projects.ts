@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { log } from "./log.ts";
 import { DbError, errorBody, toDbError } from "./mysql.ts";
 import type { KnowledgeService } from "./knowledge.ts";
 import { fillQueryParams, type ProjectService } from "./projects.ts";
@@ -14,7 +15,8 @@ export function createProjectsApi({ store, projects, knowledge }: { store: Store
     if (error instanceof SyntaxError) return c.json({ error: "The request body is not valid JSON." }, 400);
     if (error instanceof ReportSpecError) return c.json({ error: error.message, code: "invalid_report" }, 400);
     const e = error instanceof DbError ? error : toDbError(error);
-    if (!(error instanceof DbError) && !(error as { sqlMessage?: string }).sqlMessage) console.error(error);
+    if (!(error instanceof DbError) && !(error as { sqlMessage?: string }).sqlMessage) log.exception(error);
+    else log.failed(error);
     return c.json(errorBody(e), e.status as 400);
   });
 

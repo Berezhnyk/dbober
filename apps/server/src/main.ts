@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { relative } from "node:path";
+import { join, relative } from "node:path";
 import { serve } from "@hono/node-server";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { serveStatic } from "@hono/node-server/serve-static";
@@ -14,6 +14,8 @@ import { config } from "./config.ts";
 import { SecretBox } from "./crypto.ts";
 import { DeltaService } from "./delta.ts";
 import { SqlEngines } from "./engines.ts";
+import { log } from "./log.ts";
+import { createLogsApi, describeAzureCall, describeSqlCall } from "./log-export.ts";
 import { KnowledgeService } from "./knowledge.ts";
 import { ProjectService } from "./projects.ts";
 import { createBackupApi } from "./backup.ts";
@@ -27,6 +29,11 @@ import type { AppInfo } from "./types.ts";
 if (config.desktop) addLoginShellPath();
 
 const VERSION = "0.4.4";
+
+log.open(join(config.dataDir, "logs"), { slowMs: config.slowQueryMs });
+log.captureConsole();
+log.captureCrashes();
+log.server(`DBober ${VERSION} starting`);
 
 // In the desktop app the key comes from the OS keychain through the shell; otherwise from
 // DBOBER_SECRET or the secret.key file in the data folder.
@@ -42,8 +49,9 @@ const delta = new DeltaService(store, {
   inDocker: config.inDocker,
   azureChain: config.azureCredentialChain,
 });
-const db = new SqlEngines(store, delta);
-const azure = new AzureStorageService(store);
+const connection = (id: string) => store.getConnection(id);
+const db = log.watch(new SqlEngines(store, delta), describeSqlCall(connection));
+const azure = log.watch(new AzureStorageService(store), describeAzureCall(connection));
 db.inDocker = config.inDocker;
 const auth = new PasswordAuth({
   password: config.password,
@@ -65,13 +73,29 @@ aiKeys.onChange = async () => {
 };
 
 const app = new Hono();
+app.onError((error, c) => {
+  log.exception(error);
+  return c.json({ error: "Something went wrong in DBober. The log has the details." }, 500);
+});
 app.use("*", secureHeaders({ crossOriginEmbedderPolicy: false, contentSecurityPolicy: CONTENT_SECURITY_POLICY }));
 app.use("*", requestGuard({ allowedHosts: config.allowedHosts, checkHost: !auth.enabled || config.allowedHosts.length > 0, trustProxy: config.trustProxy }));
+
+app.use("/api/*", (c, next) => {
+  const path = c.req.path;
+  if (path.startsWith("/api/agent/")) return log.withSource("the assistant", next);
+  if (path.startsWith("/api/insights/")) return log.withSource("a project's assistant", next);
+  return log.withSource(`${c.req.method} ${path}`, async () => {
+    const started = performance.now();
+    await next();
+    // Slow work that is not one watched call, such as a report or a backup.
+    if (!log.noted) log.slow("Slow request", { durationMs: performance.now() - started });
+  });
+});
 
 app.get("/healthz", (c) => c.json({ ok: true }));
 
 app.get("/api/info", async (c) => {
-  const agentConfig = auth.isAuthenticated(c) ? await agent.runtime.configInfo({ id: "local", name: "You", roles: ["admin"] }).catch(() => undefined) : undefined;
+  const agentConfig = auth.isAuthenticated(c) ? await agent.runtime.configInfo({ id: "local", name: "You", roles: ["admin"] }).catch((error: unknown) => void log.silent("list the AI models", error)) : undefined;
   const info: AppInfo = {
     version: VERSION,
     authRequired: auth.enabled,
@@ -118,6 +142,7 @@ app.use("/api/*", async (c, next) => {
 });
 app.route("/api", createAiKeysApi(aiKeys));
 if (config.desktop) app.route("/api", createDesktopApi());
+app.route("/api", createLogsApi({ log, store, version: VERSION, desktop: config.desktop, inDocker: config.inDocker, shellLog: config.shellLog }));
 app.route("/api", createProjectsApi({ store, projects, knowledge }));
 app.route(
   "/api",
@@ -166,6 +191,7 @@ let stopping = false;
 async function shutdown() {
   if (stopping) return;
   stopping = true;
+  log.server("DBober stopping");
   server.close();
   await agent.stop().catch(() => {});
   await insights.stop().catch(() => {});

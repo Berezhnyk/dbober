@@ -25,6 +25,7 @@ const items = computed<Item[]>(() => {
   if (conn && db) out.push({ label: "Relations diagram", detail: db, icon: "graph", run: () => openRelationsTab(conn.id, db) });
   out.push({ label: "New connection", icon: "plus", run: () => (state.connectionDialog = { mode: "create" }) });
   out.push({ label: state.aiOpen ? "Hide the assistant" : "Show the assistant", icon: "sparkles", run: () => (state.aiOpen = !state.aiOpen) });
+  out.push({ label: "Logs", detail: "slow queries and errors", icon: "logs", run: () => (state.logsDialog = true) });
   out.push({ label: "Theme: light", icon: "sun", run: () => (state.theme = "light") });
   out.push({ label: "Theme: dark", icon: "moon", run: () => (state.theme = "dark") });
   out.push({ label: "Theme: follow the system", icon: "monitor", run: () => (state.theme = "system") });

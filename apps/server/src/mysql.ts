@@ -28,8 +28,8 @@ export class DbError extends Error {
   readonly code?: string;
   readonly sqlState?: string;
   readonly status: number;
-  constructor(message: string, options: { code?: string; sqlState?: string; status?: number } = {}) {
-    super(message);
+  constructor(message: string, options: { code?: string; sqlState?: string; status?: number; /** The error this one explains, for the log. */ cause?: unknown } = {}) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.code = options.code;
     this.sqlState = options.sqlState;
     this.status = options.status ?? 400;
@@ -660,7 +660,7 @@ export function toDbError(error: unknown): DbError {
   const e = error as { message?: string; code?: string; sqlState?: string; errno?: number; sqlMessage?: string };
   const message = e.sqlMessage || e.message || String(error);
   const status = e.code === "ECONNREFUSED" || e.code === "ENOTFOUND" || e.code === "ETIMEDOUT" ? 502 : 400;
-  return new DbError(message, { code: e.code, sqlState: e.sqlState, status });
+  return new DbError(message, { code: e.code, sqlState: e.sqlState, status, cause: error });
 }
 
 export function errorBody(error: DbError): QueryError & { statementOffset?: number; partial?: ResultSet[] } {

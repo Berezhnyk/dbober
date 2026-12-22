@@ -274,6 +274,40 @@ export interface SavedQuery {
   updatedAt: string;
 }
 
+export type LogLevel = "info" | "warn" | "error";
+
+/**
+ * - "slow": a query or call over the limit. "failed": one that failed, with a message shown.
+ * - "exception": a bug or crash. "silent": an error DBober worked around without saying so.
+ * - "ui": an error in the page. "server": what the server printed.
+ */
+export type LogKind = "slow" | "failed" | "exception" | "silent" | "ui" | "server";
+
+/** One event in DBober's log. Values and credentials are masked before it is written. */
+export interface LogEntry {
+  at: string;
+  level: LogLevel;
+  kind: LogKind;
+  message: string;
+  code?: string;
+  /** The request it happened in, or the assistant. */
+  source?: string;
+  connection?: string;
+  action?: string;
+  sql?: string;
+  durationMs?: number;
+  rows?: number;
+  stack?: string;
+}
+
+export interface LogsPage {
+  /** The latest events, newest first. */
+  entries: LogEntry[];
+  /** How many there are on disk; the export has them all. */
+  total: number;
+  slowMs: number;
+}
+
 export interface AppInfo {
   version: string;
   authRequired: boolean;
