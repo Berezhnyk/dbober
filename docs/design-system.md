@@ -54,6 +54,8 @@ Shared classes live in [`base.css`](../apps/web/src/styles/base.css); larger pie
 | `ConnectionDialog` type picker | MySQL, Azure Storage (radio cards, shown when creating) | Native radios, visually hidden; focus ring on the card |
 | `McpDialog` | off, on; port taken (danger notice); data changes allowed (warning notice); token just made (success notice) or hidden; setup per client | Permissions are native checkboxes in a `fieldset`; the setup text is focusable and has a Copy button |
 | `AzurePane` | header for Azure table, container and queue tabs: icon, name, kind badge, account, read-only badge, actions slot | `h2` title |
+| `ODataInput` | one-line CodeMirror; suggestions for properties, operators and values; mistakes underlined, the first one spelled out in a strip below with **Fix it** | Enter runs, or picks the highlighted suggestion; Tab picks one too, otherwise it moves on |
+| `AzureFilterRows` | conditions as property, operator in plain words, value (text, number, date picker in UTC, true/false); joined by and/or; notice when the text is too nested for rows | Every control has an `aria-label`; wrong values use `aria-invalid` and a text hint |
 | `EntityPanel` | existing, new; read-only; changed properties outlined in `--color-edited` | Every input labelled with its property name |
 | Blob browser | folders, blobs, drop target while dragging; detail panel with text/JSON/image preview | Rows are buttons; breadcrumb uses `aria-current` |
 | `.segmented` | items with `aria-selected` (tabs) or `aria-pressed` (toggles) | Sidebar switch, project sections, widget type |

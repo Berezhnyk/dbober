@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Easier Azure Table filters.** You no longer need to know OData. **Filter** opens rows where you pick a property, an operator in plain words ("is at least", "starts with") and a value, and DBober writes the filter. The filter line now suggests properties, operators with their meaning, and values from the loaded entities as you type, and it explains common mistakes (`=` instead of `eq`, missing quotes, a wrong value type, `contains`), most with a **Fix it** button.
+
 ## 0.4.9
 
 ### Added
