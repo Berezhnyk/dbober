@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Large MySQL tables open faster.** The rows show right away instead of waiting for MySQL to count the whole table. The footer says "counting…" and then shows the exact total. Changing page or sorting no longer counts again, and a count stops when you close the table or it reaches the query timeout.
+
 ## 0.4.4
 
 ### Changed

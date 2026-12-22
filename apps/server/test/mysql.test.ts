@@ -109,6 +109,48 @@ describe("MySQL", { skip: match ? false : "set DBOBER_TEST_MYSQL=user:pass@host:
     await assert.rejects(db.rows(rw.id, "dbober_test", table, { orderBy: "nope" }), /Unknown column/);
   });
 
+  test("a full page leaves the total to a count of its own", async () => {
+    const total = Number((await db.run(rw.id, "SELECT COUNT(*) FROM shop.orders", { maxRows: 1 })).results[0]!.rows![0]![0]);
+    const first = await db.rows(rw.id, "shop", "orders", { limit: 5 });
+    assert.equal(first.rows.length, 5);
+    assert.deepEqual([first.total, first.countLater], [null, true]);
+    assert.equal(await db.countRows(rw.id, "shop", "orders", {}), total);
+
+    // The last page knows the total; one past the end does not.
+    const last = await db.rows(rw.id, "shop", "orders", { limit: 5, offset: total - 2 });
+    assert.deepEqual([last.total, last.countLater], [total, false]);
+    const past = await db.rows(rw.id, "shop", "orders", { limit: 5, offset: total + 5 });
+    assert.deepEqual([past.total, past.countLater], [null, true]);
+
+    const filters = [{ column: "id", op: "<=" as const, value: "7" }];
+    assert.equal((await db.rows(rw.id, "shop", "orders", { limit: 5, filters })).total, null);
+    assert.equal(await db.countRows(rw.id, "shop", "orders", { filters }), 7);
+    await assert.rejects(db.countRows(rw.id, "shop", "orders", { filters: [{ column: "nope", op: "is null" }] }), /Unknown column/);
+    await assert.rejects(db.countRows(rw.id, "shop", "nope", {}), /not found/);
+  });
+
+  test("a count stops in MySQL when the reader leaves or the time is up", async () => {
+    // Each row of the view sleeps, so counting it takes minutes.
+    await db.run(rw.id, "CREATE OR REPLACE VIEW dbober_test.slow_rows AS SELECT id FROM shop.orders WHERE SLEEP(5) = 0", { maxRows: 1 });
+    const running = async () =>
+      Number((await db.run(rw.id, "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE 'SELECT COUNT(*) AS n FROM `dbober_test`.`slow_rows`%'", { maxRows: 1 })).results[0]!.rows![0]![0]);
+    const until = async (n: number) => {
+      for (let i = 0; i < 40 && (await running()) !== n; i++) await new Promise((r) => setTimeout(r, 50));
+      assert.equal(await running(), n);
+    };
+    const leave = new AbortController();
+    const counting = assert.rejects(db.countRows(rw.id, "dbober_test", "slow_rows", {}, { signal: leave.signal }));
+    await until(1);
+    leave.abort();
+    await counting;
+    await until(0);
+
+    const started = performance.now();
+    await assert.rejects(db.countRows(rw.id, "dbober_test", "slow_rows", {}, { timeoutMs: 200 }));
+    assert.ok(performance.now() - started < 4_000, "stopped by the timeout");
+    await until(0);
+  });
+
   test("agent tools: reads run, writes need approval, read-only connections are guarded", async () => {
     const read = await tool("run_query").execute({ connection_id: rw.id, database: "shop", sql: "SELECT id, status FROM orders ORDER BY id" }, ctx);
     assert.ok(typeof read === "object" && read.text?.startsWith("50 row(s) (cut off at the row limit)"));
