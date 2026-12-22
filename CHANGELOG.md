@@ -19,6 +19,7 @@
 - The assistant only saw the first 24,000 characters when it read a longer semantic model again.
 - Comparing two versions of a model with thousands of lines could take hundreds of megabytes of memory.
 - **Check against data** right after typing could lose its result to the check that runs while you type.
+- A connection you just added stayed on "Connecting…" in the sidebar until you closed and reopened it. It now loads right away, for every connection type. The same goes for a restored Azure Storage connection that was open before it was deleted.
 
 ## 0.4.2
 
