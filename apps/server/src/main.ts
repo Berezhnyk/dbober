@@ -28,7 +28,7 @@ import type { AppInfo } from "./types.ts";
 
 if (config.desktop) addLoginShellPath();
 
-const VERSION = "0.4.6";
+const VERSION = "0.4.7";
 
 log.open(join(config.dataDir, "logs"), { slowMs: config.slowQueryMs });
 log.captureConsole();
