@@ -17,6 +17,8 @@ import { SqlEngines } from "./engines.ts";
 import { log } from "./log.ts";
 import { createLogsApi, describeAzureCall, describeSqlCall } from "./log-export.ts";
 import { KnowledgeService } from "./knowledge.ts";
+import { createMcpApi, McpService } from "./mcp.ts";
+import { createMcpTools } from "./mcp-tools.ts";
 import { ProjectService } from "./projects.ts";
 import { createBackupApi } from "./backup.ts";
 import { addLoginShellPath, createDesktopApi, exitWithParent, keyFromBase64, readFirstLine } from "./desktop.ts";
@@ -67,6 +69,13 @@ const projects = new ProjectService(store, db, azure, { maxRows: config.maxRows,
 const knowledge = new KnowledgeService(store, projects);
 projects.onModelSaved = (project) => knowledge.reindex(project);
 const insights = createInsightsAgent({ store, db, projects, knowledge, auth, ...config });
+const mcp = new McpService({
+  store,
+  tools: createMcpTools({ store, db, azure, projects, knowledge, agentMaxRows: config.agentMaxRows, queryTimeoutMs: config.queryTimeoutMs }),
+  version: VERSION,
+  ownPort: config.desktop,
+  publicUrl: config.publicUrl,
+});
 // klymbak caches which models have a key for a few seconds; a changed key should show at once.
 aiKeys.onChange = async () => {
   await Promise.all([agent.runtime.models.refresh(), insights.runtime.models.refresh()]);
@@ -136,11 +145,15 @@ app.post("/api/auth/logout", (c) => {
 app.route("/api/agent", agent.app);
 app.route("/api/insights", insights.app);
 
+// MCP clients send their own token; the desktop app serves MCP on its own port instead.
+if (!config.desktop) app.all("/mcp", (c) => mcp.handle(c));
+
 app.use("/api/*", async (c, next) => {
   if (!auth.isAuthenticated(c)) return c.json({ error: "Sign in first.", code: "unauthorized" }, 401);
   await next();
 });
 app.route("/api", createAiKeysApi(aiKeys));
+app.route("/api", createMcpApi(mcp));
 if (config.desktop) app.route("/api", createDesktopApi());
 app.route("/api", createLogsApi({ log, store, version: VERSION, desktop: config.desktop, inDocker: config.inDocker, shellLog: config.shellLog }));
 app.route("/api", createProjectsApi({ store, projects, knowledge }));
@@ -170,6 +183,7 @@ if (existsSync(config.webDist)) {
 
 await agent.start();
 await insights.start();
+await mcp.listen();
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, () => {
   const url = config.publicUrl ?? `http://localhost:${config.port}`;
   console.log(`DBober ${VERSION} on ${url}`);
@@ -193,6 +207,7 @@ async function shutdown() {
   stopping = true;
   log.server("DBober stopping");
   server.close();
+  await mcp.close();
   await agent.stop().catch(() => {});
   await insights.stop().catch(() => {});
   await db.closeAll();

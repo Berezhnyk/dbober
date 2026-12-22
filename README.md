@@ -10,6 +10,7 @@ A lightweight web client for MySQL, Azure Storage and Delta Lake, with an AI ass
 - **Delta Lake** (read-only): point DBober at a folder or bucket of Delta tables (local, S3, MinIO, R2, Azure, Google Cloud Storage) and query them with SQL through an embedded DuckDB. Browse rows, see each table's commit history, and read any earlier version (time travel).
 - **Projects**: group connections into a project, describe what the data means in a versioned YAML **semantic model**, ask questions in project **conversations**, and keep the answers as **reports**: standalone pages of KPI labels, charts, tables and text that re-run their queries when opened.
 - **Assistant**: [klymbak](https://github.com/klymbak/klymbak) runs an agent with database tools. It reads your schema, writes and explains queries, fixes failing ones, and can change data, but every change waits for you to approve the exact SQL (which you can edit first). It never writes to read-only connections. A long query can be stopped on its own while the assistant carries on.
+- **MCP server**: let Claude Code, Claude Desktop and other AI tools work with your connections, projects, semantic models, knowledge and reports.
 
 ![A report made of KPI labels and charts](docs/screenshots/project-report.png)
 ![Query editor, dark theme](docs/screenshots/query-dark.png)
@@ -277,7 +278,8 @@ DBober holds credentials to your databases, so it is locked down by default:
 - **Saved passwords and keys** are encrypted with AES-256-GCM and never sent to the browser or the assistant.
 - **A strict Content-Security-Policy**: only DBober's own scripts run, and pages can't load images from or connect to other hosts, so text from a database or an AI answer can't carry data out.
 - **Read-only connections** refuse writes from you and the assistant, and run in a `READ ONLY` MySQL session. For real protection, also connect with a database user that only has `SELECT`.
-- **The assistant** sends your messages, and the schemas and rows it reads, to the model provider you configured (the chat says which). Turn off **Let the assistant use this connection** to keep a connection out of it entirely; new connections tagged red (production) start with it off. With `LMSTUDIO_URL` or `OLLAMA_URL`, nothing leaves your network.
+- **The assistant** sends your messages, and the schemas and rows it reads, to the model provider you configured (the chat says which). Turn off **Let the assistant and MCP clients use this connection** to keep a connection out of both entirely; new connections tagged red (production) start with it off. With `LMSTUDIO_URL` or `OLLAMA_URL`, nothing leaves your network.
+- **The MCP server is off** until you turn it on, and then needs its own token (see [MCP server](#mcp-server)).
 
 To reach DBober from other machines, put it behind a reverse proxy with HTTPS (Caddy, nginx, Traefik), set `DBOBER_TRUST_PROXY=true` and `DBOBER_PUBLIC_URL`, and keep the container port bound to `127.0.0.1`. A minimal Caddyfile:
 
@@ -314,6 +316,33 @@ Project conversations use a second agent, mounted at `/api/insights`, whose tool
 | `list_reports`, `get_report` | No |
 | `propose_model_edit`: changes some entities, metrics, terms or concepts and saves a new version | Always: the card shows the changed lines, and the changed parts are editable; refused before you are asked when the result has errors |
 | `propose_model_change`: saves a whole new model (a first one, or a small one rewritten) | Always, with the YAML editable on the card; refused before you are asked when the YAML has errors |
+
+## MCP server
+
+DBober can serve its features to AI tools over [MCP](https://modelcontextprotocol.io) (Streamable HTTP). It is off by default. Turn it on with the plug button at the top right: DBober makes a token, shows it once, and gives you the setup for Claude Code, Claude Desktop or another client. For example:
+
+```bash
+claude mcp add --transport http --scope user dbober http://localhost:8080/mcp --header "Authorization: Bearer <token>"
+```
+
+- **Address**: `/mcp` on DBober's own address, or `http://127.0.0.1:17423/mcp` in the desktop app (you can change the port), which answers while the app is open.
+- **Token**: separate from DBober's sign-in, and only a hash of it is stored. A new token replaces the old one.
+
+You choose what clients may do:
+
+| Permission | Default | Tools |
+| --- | --- | --- |
+| Read | always on | `list_connections`, `list_databases`, `list_tables`, `describe_table`, `get_relations`, `run_query`, `test_connection`, `delta_history`, the Azure read tools, `list_saved_queries`, `list_projects`, `get_project`, `get_semantic_model`, `search_semantic_model`, `list_semantic_model_versions`, `draft_semantic_model`, `get_ontology`, `list_knowledge`, `search_knowledge`, `get_knowledge`, `run_project_query`, `list_reports`, `get_report`, `get_report_data`, `get_guide` |
+| Change what DBober stores | on | `create_`, `update_` and `delete_connection`; `create_`, `update_` and `delete_project`; `write_semantic_model`, `edit_semantic_model`, `restore_semantic_model_version`; `create_`, `update_` and `delete_knowledge`; `create_`, `update_` and `delete_report`; `save_query`, `delete_saved_query` |
+| Change data in databases and storage | off | `execute_statement` and the Azure write tools |
+
+There are no approval cards here as there are in DBober's own assistant: a change is saved when the client calls the tool, so what asks you first is the client. These limits hold whatever the client does:
+
+- A connection with assistant access off can't be read, changed or deleted, and read-only connections refuse writes. Clients can make a connection read-only, but not undo that or change assistant access.
+- Saved passwords are never shown. Changing a connection's host, user, TLS or account needs its password again, so a saved one can't be sent to another server.
+- New knowledge is a draft for you to review, unless the client marks it approved. Models, knowledge and reports keep their older versions. Deleting a connection or project needs its exact name.
+
+AI model keys, backups and DBober's own settings are not available over MCP.
 
 ## Development
 

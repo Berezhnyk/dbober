@@ -45,6 +45,26 @@ export interface InsightsDeps {
 /** The header the web UI sends to say which project a conversation belongs to. */
 export const PROJECT_HEADER = "x-dbober-project";
 
+/** The report spec, for the insights assistant and MCP clients. */
+export const REPORT_SPEC_GUIDE = `Report spec (JSON):
+{ "title": "...", "description": "...",
+  "params": [{ "name": "start", "label": "From", "type": "date", "default": "2026-01-01" }],
+  "widgets": [
+    { "id": "revenue", "type": "kpi", "title": "Revenue", "width": 3, "query": { "connection": "<alias>", "sql": "SELECT SUM(total) AS revenue, ... AS previous FROM ... WHERE created_at >= {{start}}" }, "value": "revenue", "compare": "previous", "compareLabel": "vs previous period", "format": "currency", "currency": "USD" },
+    { "id": "trend", "type": "chart", "kind": "line", "title": "Revenue by month", "width": 8, "query": { ... }, "x": "month", "y": ["revenue"] },
+    { "id": "mix", "type": "chart", "kind": "donut", "width": 4, "query": { ... }, "x": "status", "y": ["orders"] },
+    { "id": "by_country", "type": "chart", "kind": "bar", "query": { ... }, "x": "month", "y": ["revenue"], "series": "country", "stacked": true },
+    { "id": "notes", "type": "text", "markdown": "Paid orders since {{start}}: **{{orders}}**", "query": { ... } },
+    { "id": "top", "type": "table", "title": "Top customers", "query": { ... }, "pageSize": 10 }
+  ] }
+Any widget may also carry "basedOn": ["<knowledge id>", ...] (the rules, definitions and caveats it follows) and "verifiedQuery": "<knowledge id>" when its query is a verified query used as is. Always fill them when they apply: the report shows them to readers.
+Azure Table queries use the same widgets, with a different query:
+    { "connection": "<azure alias>", "table": "Devices", "filter": "PartitionKey eq {{site}} and Timestamp ge {{start}}",
+      "groupBy": ["Timestamp:day", "Model"], "measures": [{ "name": "devices", "agg": "count" }, { "name": "avg_temp", "agg": "avg", "property": "Temperature" }],
+      "orderBy": "devices desc", "limit": 20 }
+  groupBy entries are property names, or property:bucket (hour, day, week, month, year) for time buckets; the output column of "Timestamp:day" is "Timestamp_day". Measures: count, count_distinct, sum, avg, min, max (all but count need property). Without measures, the query lists entities (use select for the columns). {{param}} placeholders inside an OData filter become quoted OData literals (datetime'...' for date params), so do not quote them yourself.
+Chart kinds: line, bar, area, pie, donut. Formats: number, integer, currency, percent (0.25 = 25%), text, date. A text widget's {{column}} placeholders read the first row of its query. width is out of 12 (default 12).`;
+
 const BASE_PROMPT = `You are DBober's data analyst. You help people get insights from the databases of one project, using the project's semantic model: a YAML description of the entities (tables), their dimensions and measures, joins, metrics and a glossary of business terms.
 
 How to work:
@@ -68,24 +88,7 @@ Knowledge: the team keeps reviewed rules, definitions, caveats, verified queries
 - When the person corrects you or states how something should be counted ("revenue excludes refunds", "fiscal year starts in April"), call propose_knowledge so the team can keep it. They review it before it counts. Do not propose what the model or an approved item already says.
 - When the person confirms a result is right and it answers a question likely to come back, offer save_verified_query.
 
-Report spec (JSON):
-{ "title": "...", "description": "...",
-  "params": [{ "name": "start", "label": "From", "type": "date", "default": "2026-01-01" }],
-  "widgets": [
-    { "id": "revenue", "type": "kpi", "title": "Revenue", "width": 3, "query": { "connection": "<alias>", "sql": "SELECT SUM(total) AS revenue, ... AS previous FROM ... WHERE created_at >= {{start}}" }, "value": "revenue", "compare": "previous", "compareLabel": "vs previous period", "format": "currency", "currency": "USD" },
-    { "id": "trend", "type": "chart", "kind": "line", "title": "Revenue by month", "width": 8, "query": { ... }, "x": "month", "y": ["revenue"] },
-    { "id": "mix", "type": "chart", "kind": "donut", "width": 4, "query": { ... }, "x": "status", "y": ["orders"] },
-    { "id": "by_country", "type": "chart", "kind": "bar", "query": { ... }, "x": "month", "y": ["revenue"], "series": "country", "stacked": true },
-    { "id": "notes", "type": "text", "markdown": "Paid orders since {{start}}: **{{orders}}**", "query": { ... } },
-    { "id": "top", "type": "table", "title": "Top customers", "query": { ... }, "pageSize": 10 }
-  ] }
-Any widget may also carry "basedOn": ["<knowledge id>", ...] (the rules, definitions and caveats it follows) and "verifiedQuery": "<knowledge id>" when its query is a verified query used as is. Always fill them when they apply: the report shows them to readers.
-Azure Table queries use the same widgets, with a different query:
-    { "connection": "<azure alias>", "table": "Devices", "filter": "PartitionKey eq {{site}} and Timestamp ge {{start}}",
-      "groupBy": ["Timestamp:day", "Model"], "measures": [{ "name": "devices", "agg": "count" }, { "name": "avg_temp", "agg": "avg", "property": "Temperature" }],
-      "orderBy": "devices desc", "limit": 20 }
-  groupBy entries are property names, or property:bucket (hour, day, week, month, year) for time buckets; the output column of "Timestamp:day" is "Timestamp_day". Measures: count, count_distinct, sum, avg, min, max (all but count need property). Without measures, the query lists entities (use select for the columns). {{param}} placeholders inside an OData filter become quoted OData literals (datetime'...' for date params), so do not quote them yourself.
-Chart kinds: line, bar, area, pie, donut. Formats: number, integer, currency, percent (0.25 = 25%), text, date. A text widget's {{column}} placeholders read the first row of its query. width is out of 12 (default 12).`;
+${REPORT_SPEC_GUIDE}`;
 
 /** The most YAML one read of the model returns. */
 const MAX_PARTS_CHARS = 60_000;
@@ -483,7 +486,7 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
         const clean = projects.spec(p, spec);
         const failures = await dryRun(p, clean);
         if (failures.length) return { text: `Not saved. Fix these widgets:\n- ${failures.join("\n- ")}`, isError: true };
-        const report = store.createReport(p.id, clean, ctx.sessionId, "Created in a conversation");
+        const report = store.createReport(p.id, clean, ctx.sessionId || null, ctx.sessionId ? "Created in a conversation" : "Created over MCP");
         return withRuleWarnings(reportOutput(report.id, clean.title, "Created", report.version), p, clean);
       } catch (error) {
         if (error instanceof ReportSpecError) return { text: error.message, isError: true };

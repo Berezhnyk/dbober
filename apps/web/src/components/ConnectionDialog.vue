@@ -685,8 +685,8 @@ async function save() {
       <label class="check ai-access">
         <input v-model="form.assistant" type="checkbox" @change="assistantTouched = true" />
         <span>
-          Let the assistant use this connection
-          <small class="faint">It sends the schemas and rows it reads to your AI model's provider. Off: it can't see or change anything here.</small>
+          Let the assistant and MCP clients use this connection
+          <small class="faint">They send the schemas and rows they read to an AI model's provider. Off: they can't see or change anything here.</small>
         </span>
       </label>
 

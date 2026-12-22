@@ -9,7 +9,7 @@ import type { Connection, Project } from "./types.ts";
  */
 export function blockedReason(conn: Pick<Connection, "name" | "assistant"> | undefined): string | undefined {
   if (!conn || conn.assistant) return undefined;
-  return `The person turned off assistant access for "${conn.name}", so you can't read or change it. They can turn it on in the connection settings (Let the assistant use this connection).`;
+  return `The person turned off assistant access for "${conn.name}", so you can't read or change it. They can turn it on in the connection settings (Let the assistant and MCP clients use this connection).`;
 }
 
 /** Main assistant: tools take a connection_id. */
@@ -32,14 +32,19 @@ export function projectAccessHook(store: Store, projectOf: (user: { projectId?: 
     preToolUse: ({ args, ctx }) => {
       const project = projectOf(ctx.user as { projectId?: unknown });
       if (!project) return undefined;
-      for (const alias of aliasesIn(args)) {
-        const pc = project.connections.find((c) => c.alias === alias);
-        const reason = pc ? blockedReason(store.getConnection(pc.connectionId)) : undefined;
+      for (const ref of aliasesIn(args)) {
+        const reason = projectBlockedReason(store, project, ref);
         if (reason) return { decision: "deny", reason };
       }
       return undefined;
     },
   };
+}
+
+/** Like blockedReason, for a project connection named by its alias or, as queries also allow, its connection id. */
+export function projectBlockedReason(store: Store, project: Project, ref: string): string | undefined {
+  const pc = project.connections.find((c) => c.alias === ref) ?? project.connections.find((c) => c.connectionId === ref);
+  return pc ? blockedReason(store.getConnection(pc.connectionId)) : undefined;
 }
 
 function aliasesIn(value: unknown, found = new Set<string>(), depth = 0): Set<string> {

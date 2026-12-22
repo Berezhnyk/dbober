@@ -79,6 +79,11 @@ watch(
   () => props.project.modelVersion,
   () => void loadModel(),
 );
+// Items added or approved elsewhere, such as in a conversation or by an MCP client.
+watch(
+  () => [props.project.knowledgeCount, props.project.knowledgeDrafts],
+  () => void load(),
+);
 void load();
 void loadModel();
 

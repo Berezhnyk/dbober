@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **MCP server.** Claude Code, Claude Desktop and other MCP clients can use DBober: connections, queries, projects, semantic models, knowledge and reports. It is off until you turn it on with the plug button at the top right, has its own token, and lets you choose whether clients may only read, also change what DBober stores (on by default), and also change data in your databases (off by default). In the desktop app it answers on `http://127.0.0.1:17423/mcp`; elsewhere on `/mcp`. Connections with assistant access off stay closed to it. See the README's MCP server section.
+
+### Fixed
+
+- In project conversations, the assistant could query a connection with assistant access off by naming its id instead of its alias.
+
 ## 0.4.7
 
 ### Added
