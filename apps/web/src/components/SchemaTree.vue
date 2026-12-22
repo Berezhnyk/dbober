@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { api, type AzureKind, type Connection, type TableSummary } from "../lib/api.ts";
+import { api, type AzureKind, type Connection, type ConnectionColor, type TableSummary } from "../lib/api.ts";
 import type { IconName } from "../lib/icons.ts";
 import {
   activeTab,
@@ -51,19 +51,44 @@ async function toggleDatabase(c: Connection, db: string) {
   }
 }
 
-// Tag groups ------------------------------------------------------------------------
+// Groups (by tag or by colour) -------------------------------------------------------
 
-interface TagGroup {
+interface ConnectionGroup {
   key: string;
-  /** Null for the "Untagged" group. */
-  tag: string | null;
-  /** Empty when no connection has tags: then the list shows without group headers. */
+  /** Empty for the single headerless group when grouping is off. */
   label: string;
+  /** Set for a tag group. */
+  tag?: string;
+  /** Set for a colour group. */
+  color?: ConnectionColor;
   connections: Connection[];
 }
 
-/** Connections grouped by tag, A to Z, untagged last. A connection with several tags shows under each. */
-const groups = computed<TagGroup[]>(() => {
+/** Colour groups in this order: production first, no colour last. */
+const COLOR_GROUPS: { color: ConnectionColor; label: string }[] = [
+  { color: "red", label: "Red" },
+  { color: "amber", label: "Amber" },
+  { color: "green", label: "Green" },
+  { color: "blue", label: "Blue" },
+  { color: "violet", label: "Violet" },
+  { color: "none", label: "No colour" },
+];
+
+const hasTags = computed(() => state.connections.some((c) => (c.tags ?? []).length > 0));
+
+/** "auto" groups by tag once any connection has one, by colour until then. */
+const groupBy = computed<"tag" | "color" | "none">(() => (state.groupBy === "auto" ? (hasTags.value ? "tag" : "color") : state.groupBy));
+
+const groups = computed<ConnectionGroup[]>(() => {
+  const all: ConnectionGroup[] = [{ key: "all", label: "", connections: state.connections }];
+  if (groupBy.value === "color") {
+    const result = COLOR_GROUPS.map((g) => ({ key: `color:${g.color}`, label: g.label, color: g.color, connections: state.connections.filter((c) => (c.color ?? "none") === g.color) })).filter(
+      (g) => g.connections.length,
+    );
+    // One colour for everything: no point in a header.
+    return result.length > 1 ? result : all;
+  }
+  if (groupBy.value !== "tag") return all;
   const byTag = new Map<string, { tag: string; connections: Connection[] }>();
   const untagged: Connection[] = [];
   for (const c of state.connections) {
@@ -75,46 +100,65 @@ const groups = computed<TagGroup[]>(() => {
       byTag.get(key)!.connections.push(c);
     }
   }
-  if (!byTag.size) return [{ key: "all", tag: null, label: "", connections: state.connections }];
-  const tagged = [...byTag.values()]
+  if (!byTag.size) return all;
+  const tagged: ConnectionGroup[] = [...byTag.values()]
     .sort((a, b) => a.tag.localeCompare(b.tag, undefined, { sensitivity: "base", numeric: true }))
     .map((g) => ({ key: `t:${g.tag.toLowerCase()}`, tag: g.tag, label: g.tag, connections: g.connections }));
-  return untagged.length ? [...tagged, { key: "untagged", tag: null, label: "Untagged", connections: untagged }] : tagged;
+  return untagged.length ? [...tagged, { key: "untagged", label: "Untagged", connections: untagged }] : tagged;
 });
 
 /** Groups are open unless closed; the closed ones are kept with the other tree state. */
-function collapseKey(g: TagGroup) {
+function collapseKey(g: ConnectionGroup) {
   return `x:${g.key}`;
 }
 
-function isCollapsed(g: TagGroup) {
+function isCollapsed(g: ConnectionGroup) {
   return Boolean(g.label) && state.expanded.has(collapseKey(g));
 }
 
-function toggleTagGroup(g: TagGroup) {
+function toggleConnectionGroup(g: ConnectionGroup) {
   const key = collapseKey(g);
   if (state.expanded.has(key)) state.expanded.delete(key);
   else state.expanded.add(key);
 }
 
-function tagMenu(event: MouseEvent, g: TagGroup) {
+/** A new connection that starts in this group. */
+function newInGroup(g: ConnectionGroup) {
+  if (g.tag) state.connectionDialog = { mode: "create", tags: [g.tag] };
+  else if (g.color) state.connectionDialog = { mode: "create", color: g.color };
+}
+
+function newInGroupLabel(g: ConnectionGroup) {
+  return g.tag ? `New connection tagged ${g.tag}` : `New ${g.color === "none" ? "uncoloured" : g.label.toLowerCase()} connection`;
+}
+
+function connectionGroupMenu(event: MouseEvent, g: ConnectionGroup) {
   if (!g.label) return;
   const others = groups.value.filter((o) => o.label && o.key !== g.key);
   openMenu(event, [
-      ...(g.tag ? [{ label: `New connection tagged ${g.tag}`, icon: "plus", run: () => (state.connectionDialog = { mode: "create", tags: [g.tag!] }) }] : []),
-      { label: isCollapsed(g) ? "Expand group" : "Collapse group", icon: isCollapsed(g) ? "chevronDown" : "chevronRight", run: () => toggleTagGroup(g) },
-      ...(others.length
-        ? [
-            {
-              label: "Collapse other groups",
-              icon: "chevronRight",
-              run: () => {
-                state.expanded.delete(collapseKey(g));
-                for (const o of others) state.expanded.add(collapseKey(o));
-              },
+    ...(g.tag || g.color ? [{ label: newInGroupLabel(g), icon: "plus", run: () => newInGroup(g) }] : []),
+    { label: isCollapsed(g) ? "Expand group" : "Collapse group", icon: isCollapsed(g) ? "chevronDown" : "chevronRight", run: () => toggleConnectionGroup(g) },
+    ...(others.length
+      ? [
+          {
+            label: "Collapse other groups",
+            icon: "chevronRight",
+            run: () => {
+              state.expanded.delete(collapseKey(g));
+              for (const o of others) state.expanded.add(collapseKey(o));
             },
-          ]
-        : []),
+          },
+        ]
+      : []),
+  ]);
+}
+
+function groupByMenu(event: MouseEvent) {
+  const mark = (v: "tag" | "color" | "none") => (groupBy.value === v ? "check" : undefined);
+  openMenu(event, [
+    { label: "Group by tag", icon: mark("tag"), run: () => (state.groupBy = "tag") },
+    { label: "Group by colour", icon: mark("color"), run: () => (state.groupBy = "color") },
+    { label: "No grouping", icon: mark("none"), run: () => (state.groupBy = "none") },
   ]);
 }
 
@@ -269,6 +313,17 @@ function formatRows(n: number | null) {
   <nav class="tree" aria-label="Connections">
     <div class="tree__head">
       <span class="tree__title">Connections</span>
+      <button
+        v-if="state.connections.length"
+        class="btn btn--ghost btn--icon btn--sm tree__group-by"
+        type="button"
+        title="Group connections"
+        aria-label="Group connections"
+        aria-haspopup="menu"
+        @click="groupByMenu"
+      >
+        <Icon name="folder" />
+      </button>
       <button class="btn btn--ghost btn--icon btn--sm" type="button" title="New connection" aria-label="New connection" @click="state.connectionDialog = { mode: 'create' }">
         <Icon name="plus" />
       </button>
@@ -287,20 +342,21 @@ function formatRows(n: number | null) {
       </p>
 
       <template v-for="g in groups" :key="g.key">
-        <div v-if="g.label" class="node node--group" @contextmenu="tagMenu($event, g)">
-          <button class="node__main" type="button" :aria-expanded="!isCollapsed(g)" @click="toggleTagGroup(g)">
+        <div v-if="g.label" class="node node--group" @contextmenu="connectionGroupMenu($event, g)">
+          <button class="node__main" type="button" :aria-expanded="!isCollapsed(g)" @click="toggleConnectionGroup(g)">
             <Icon :name="isCollapsed(g) ? 'chevronRight' : 'chevronDown'" :size="12" class="node__chevron" />
-            <Icon name="tag" :size="13" class="node__icon" />
+            <span v-if="g.color" class="tag-dot node__group-dot" :data-color="g.color" />
+            <Icon v-else name="tag" :size="13" class="node__icon" />
             <span class="node__name">{{ g.label }}</span>
             <span class="node__meta">{{ g.connections.length }}</span>
           </button>
           <button
-            v-if="g.tag"
+            v-if="g.tag || g.color"
             class="node__more btn btn--ghost btn--icon btn--sm"
             type="button"
-            :title="`New connection tagged ${g.tag}`"
-            :aria-label="`New connection tagged ${g.tag}`"
-            @click="state.connectionDialog = { mode: 'create', tags: [g.tag] }"
+            :title="newInGroupLabel(g)"
+            :aria-label="newInGroupLabel(g)"
+            @click="newInGroup(g)"
           >
             <Icon name="plus" />
           </button>
@@ -433,6 +489,7 @@ function formatRows(n: number | null) {
             "
           >
             <Icon v-if="item.icon" :name="item.icon as any" :size="14" />
+            <span v-else-if="menu.items.some((i) => i.icon)" class="menu__icon-space" />
             {{ item.label }}
           </button>
         </div>
@@ -542,6 +599,12 @@ function formatRows(n: number | null) {
 .node--group .node__icon {
   color: var(--color-text-faint);
 }
+.tree__group-by {
+  margin-left: auto;
+}
+.node__group-dot {
+  margin: 0 2px;
+}
 .node__spacer {
   flex: none;
   width: var(--control-height-sm);
@@ -640,6 +703,10 @@ function formatRows(n: number | null) {
 .menu__item:hover,
 .menu__item:focus-visible {
   background: var(--color-surface-hover);
+}
+.menu__icon-space {
+  flex: none;
+  width: 14px;
 }
 .menu__item--danger {
   color: var(--color-danger);

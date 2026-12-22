@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Connections are grouped by colour** until you give one a tag, so an existing list gets Red, Amber, Green, Blue, Violet and No colour groups straight away. A new **Group connections** button at the top of the sidebar switches between grouping by tag, by colour, or none, and the choice is remembered. A colour group's **+** adds a connection with that colour.
+
 ## 0.4.2
 
 ### Added

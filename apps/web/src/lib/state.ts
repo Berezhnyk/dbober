@@ -1,6 +1,6 @@
 import { computed, reactive, watch } from "vue";
 import { download } from "./export.ts";
-import { api, type AppInfo, type AzureKind, type AzureResources, type Connection, type KnowledgeInput, type Project, type Relations, type TableSummary } from "./api.ts";
+import { api, type AppInfo, type AzureKind, type AzureResources, type Connection, type ConnectionColor, type KnowledgeInput, type Project, type Relations, type TableSummary } from "./api.ts";
 
 export type TabKind = "query" | "table" | "relations" | "azure-table" | "azure-container" | "azure-queue" | "project" | "report";
 
@@ -60,7 +60,11 @@ interface Persisted {
   sidebarWidth: number;
   expanded: string[];
   sidebarMode: "connections" | "projects";
+  groupBy: GroupBy;
 }
+
+/** How the sidebar groups connections. "auto": by tag once any connection has one, else by colour. */
+export type GroupBy = "auto" | "tag" | "color" | "none";
 
 function load(): Partial<Persisted> {
   try {
@@ -83,6 +87,7 @@ export const state = reactive({
   aiWidth: saved.aiWidth ?? 400,
   sidebarWidth: saved.sidebarWidth ?? 260,
   sidebarMode: (saved.sidebarMode ?? "connections") as "connections" | "projects",
+  groupBy: (saved.groupBy ?? "auto") as GroupBy,
   projects: [] as Project[],
   projectsLoaded: false,
   projectDialog: null as null | { mode: "create" } | { mode: "edit"; project: Project },
@@ -96,7 +101,7 @@ export const state = reactive({
   schemas: {} as Record<string, Relations>,
   toasts: [] as Toast[],
   paletteOpen: false,
-  connectionDialog: null as null | { mode: "create"; tags?: string[] } | { mode: "edit"; connection: Connection },
+  connectionDialog: null as null | { mode: "create"; tags?: string[]; color?: ConnectionColor } | { mode: "edit"; connection: Connection },
   backupDialog: null as null | "export" | "import",
   aiKeysDialog: false,
   createTableDialog: null as null | { connectionId: string; database: string },
@@ -122,6 +127,7 @@ watch(
     sidebarWidth: state.sidebarWidth,
     expanded: [...state.expanded],
     sidebarMode: state.sidebarMode,
+    groupBy: state.groupBy,
   }),
   (value) => localStorage.setItem(STORAGE_KEY, JSON.stringify(value)),
   { deep: true },

@@ -16,8 +16,8 @@ import { errorText, loadConnections, refreshSchema, state, toast } from "../lib/
 import Icon from "./Icon.vue";
 import Modal from "./Modal.vue";
 
-/** tags: starting tags for a new connection, such as the group it was added from. */
-const props = defineProps<{ connection?: Connection; tags?: string[] }>();
+/** tags, color: where a new connection starts, such as the sidebar group it was added from. */
+const props = defineProps<{ connection?: Connection; tags?: string[]; color?: ConnectionColor }>();
 const emit = defineEmits<{ close: [] }>();
 
 const editing = computed(() => Boolean(props.connection));
@@ -32,11 +32,12 @@ const form = reactive({
   password: "",
   keepPassword: Boolean(c?.hasPassword),
   database: c?.database ?? "",
-  color: (c?.color ?? "none") as ConnectionColor,
+  color: (c?.color ?? props.color ?? "none") as ConnectionColor,
   tags: [...(c?.tags ?? props.tags ?? [])],
   tagDraft: "",
   readOnly: c?.readOnly ?? false,
-  assistant: c?.assistant ?? true,
+  // A new production (red) connection starts with the assistant off, as when red is picked below.
+  assistant: c?.assistant ?? props.color !== "red",
   sslEnabled: c?.ssl.enabled ?? false,
   sslVerify: c?.ssl.rejectUnauthorized ?? true,
   sslCa: c?.ssl.ca ?? "",
