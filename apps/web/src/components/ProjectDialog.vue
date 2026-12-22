@@ -106,7 +106,7 @@ async function save() {
           <input v-model="form.name" class="input" placeholder="Sales analytics" autofocus />
         </label>
         <label class="field">
-          <span>Colour tag</span>
+          <span>Colour</span>
           <select v-model="form.color" class="select">
             <option v-for="o in COLORS" :key="o.value" :value="o.value">{{ o.label }}</option>
           </select>

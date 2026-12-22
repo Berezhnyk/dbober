@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- The connection and project dialogs call the colour setting **Colour** instead of "Colour tag", so it isn't mixed up with **Tags**, which group connections in the sidebar.
+
 ### Fixed
 
 - A connection you just added stayed on "Connecting…" in the sidebar until you closed and reopened it. It now loads right away, for every connection type. The same goes for a restored Azure Storage connection that was open before it was deleted.
