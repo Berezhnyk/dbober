@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { log } from "./log.ts";
 import type { Store } from "./store.ts";
 import type { AiKeyStatus } from "./types.ts";
 
@@ -42,7 +43,8 @@ export class AiKeys {
     if (!sealed) return undefined;
     try {
       return this.store.openSecret(sealed);
-    } catch {
+    } catch (error) {
+      log.silent(`open the saved ${id} key`, error);
       return undefined;
     }
   }
@@ -75,7 +77,7 @@ export class AiKeys {
       this.store.setSetting(SETTING(id), null);
       delete process.env[p.env];
     }
-    await this.onChange?.().catch(() => {});
+    await this.onChange?.().catch((error: unknown) => log.silent("refresh the model list", error));
   }
 }
 

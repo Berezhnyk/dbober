@@ -33,6 +33,7 @@ import type {
   KnowledgeInput,
   KnowledgeItem,
   KnowledgeRevision,
+  LogsPage,
   QueryResult,
   Relations,
   ResultSet,
@@ -99,6 +100,9 @@ export const api = {
   removeAiKey: (id: string) => request<AiKeyStatus[]>("DELETE", `/settings/ai-keys/${enc(id)}`),
   /** Desktop app only: saves a file in the Downloads folder and returns its path. */
   saveDownload: (name: string, content: string) => request<{ path: string }>("POST", "/desktop/save", { name, content }),
+  logs: () => request<LogsPage>("GET", "/logs"),
+  exportLogs: () => request<{ name: string; content: string }>("GET", "/logs/export"),
+  reportUiError: (error: { message: string; name?: string; stack?: string; where?: string }) => request<void>("POST", "/logs/ui", error),
   login: (password: string) => request<{ ok: true }>("POST", "/auth/login", { password }),
   logout: () => request<{ ok: true }>("POST", "/auth/logout"),
 

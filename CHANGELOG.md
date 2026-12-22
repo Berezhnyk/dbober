@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Logs.** The new **Logs** button in the top bar (also in Cmd/Ctrl+K) shows slow queries, failed ones, exceptions, errors in the page, and errors DBober works around without a message. **Export logs** saves all of them as one text file, with the slowest queries on top; in the desktop app it includes the end of `server.log`. Values in queries and errors are replaced by `?`, and passwords, keys and tokens are left out. Slow means 1 second or more; change it with `DBOBER_SLOW_QUERY_MS`.
+
 ## 0.4.6
 
 ### Changed

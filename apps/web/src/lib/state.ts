@@ -99,6 +99,7 @@ export const state = reactive({
   connectionDialog: null as null | { mode: "create"; tags?: string[] } | { mode: "edit"; connection: Connection },
   backupDialog: null as null | "export" | "import",
   aiKeysDialog: false,
+  logsDialog: false,
   createTableDialog: null as null | { connectionId: string; database: string },
   createAzureDialog: null as null | { connectionId: string; kind: AzureKind },
   /** A message for the assistant, sent by a button somewhere in the app ("Explain", "Fix with AI"). */

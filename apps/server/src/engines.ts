@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DeltaService } from "./delta.ts";
+import { log } from "./log.ts";
 import { DbError, MySqlService, type QueryOptions } from "./mysql.ts";
 import type { Store } from "./store.ts";
 import type { ColumnInfo, ConnectionInput, ConnectionTestResult, QueryResult, Relations, RowChange, RowsPage, RowsQuery, TableDetails, TableSummary } from "./types.ts";
@@ -85,7 +86,7 @@ export class SqlEngines extends MySqlService {
       };
       const stop = (error: DbError) =>
         finish(() => {
-          this.cancel(runId).catch(() => false);
+          this.cancel(runId).catch((error: unknown) => log.silent("cancel a query in the engine", error));
           reject(error);
         });
       const onAbort = () => stop(stopped());

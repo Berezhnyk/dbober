@@ -18,6 +18,7 @@ import type { PasswordAuth } from "./auth.ts";
 import type { AzureStorageService } from "./azure.ts";
 import type { SqlEngines } from "./engines.ts";
 import { agentQueries, STOPPED_TEXT } from "./agent-queries.ts";
+import { log } from "./log.ts";
 import { DbError, toDbError } from "./mysql.ts";
 import { firstKeyword, isReadOnly, splitStatements, statementKind, stripComments } from "./sql.ts";
 import type { Store } from "./store.ts";
@@ -67,6 +68,7 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
   const connectionName = (id: string) => db.connection(id).name;
   const isDelta = (id: string) => db.delta.isDelta(id);
   const errorText = (id: string, error: unknown) => {
+    log.failed(error);
     const e = toDbError(error);
     let delta = false;
     try {

@@ -141,7 +141,7 @@ export class ProjectService {
     try {
       result = aggregate(entities, q);
     } catch (error) {
-      throw new DbError((error as Error).message, { status: 400 });
+      throw new DbError((error as Error).message, { status: 400, cause: error });
     }
     const rows = result.rows.slice(0, maxRows);
     return {
