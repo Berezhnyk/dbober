@@ -99,6 +99,7 @@ export const state = reactive({
   connectionDialog: null as null | { mode: "create"; tags?: string[] } | { mode: "edit"; connection: Connection },
   backupDialog: null as null | "export" | "import",
   aiKeysDialog: false,
+  mcpDialog: false,
   createTableDialog: null as null | { connectionId: string; database: string },
   createAzureDialog: null as null | { connectionId: string; kind: AzureKind },
   /** A message for the assistant, sent by a button somewhere in the app ("Explain", "Fix with AI"). */
@@ -207,6 +208,15 @@ export async function duplicateProject(p: Project) {
   } catch (error) {
     toast(errorText(error), "danger");
   }
+}
+
+let seenMcpChanges = 0;
+/** Loads connections and projects again when an MCP client changed something since the last look. */
+export async function reloadAfterMcpChanges() {
+  const { changes } = await api.mcp.changes();
+  if (changes === seenMcpChanges) return;
+  seenMcpChanges = changes;
+  await Promise.all([loadConnections(), loadProjects()]);
 }
 
 export function projectById(id: string | null | undefined) {

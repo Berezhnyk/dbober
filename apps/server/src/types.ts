@@ -300,6 +300,25 @@ export interface AiKeyStatus {
   hint: string | null;
 }
 
+/** The MCP server's settings and state, as its dialog shows them. The token itself is shown once, when it is made. */
+export interface McpStatus {
+  enabled: boolean;
+  /** Clients may add, change and delete connections, projects, semantic models, knowledge and reports. */
+  manage: boolean;
+  /** Clients may change data and schema in databases and storage accounts that are not read-only. */
+  writeData: boolean;
+  /** Where clients connect. Null: /mcp on the address the UI is open at. */
+  url: string | null;
+  /** Desktop app: the localhost port the MCP server listens on. Null when it shares DBober's own port. */
+  port: number | null;
+  hasToken: boolean;
+  /** The client that connected or called last, since DBober started. */
+  lastClient: string | null;
+  lastUsedAt: string | null;
+  /** Why the MCP server is on but not listening, such as a port that is taken. */
+  error: string | null;
+}
+
 export type ColumnDraft = {
   name: string;
   type: string;

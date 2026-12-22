@@ -11,6 +11,7 @@ import CommandPalette from "./components/CommandPalette.vue";
 import ConnectionDialog from "./components/ConnectionDialog.vue";
 import CreateTableDialog from "./components/CreateTableDialog.vue";
 import Icon from "./components/Icon.vue";
+import McpDialog from "./components/McpDialog.vue";
 import QueryTab from "./components/QueryTab.vue";
 import RelationsTab from "./components/RelationsTab.vue";
 import ProjectDialog from "./components/ProjectDialog.vue";
@@ -30,6 +31,7 @@ import {
   loadConnections,
   loadProjects,
   projectById,
+  reloadAfterMcpChanges,
   openQueryTab,
   state,
   type Tab,
@@ -155,12 +157,21 @@ function cycleTheme() {
 const activeConnection = computed(() => connectionById(activeTab.value?.connectionId));
 const activeProject = computed(() => projectById(activeTab.value?.projectId));
 
+// MCP clients work while the person is in another window.
+function onFocus() {
+  if (!booting.value && !needsLogin.value && !bootError.value) void reloadAfterMcpChanges().catch(() => {});
+}
+
 onMounted(() => {
   applyTheme();
+  window.addEventListener("focus", onFocus);
   window.addEventListener("keydown", onKey);
   void boot();
 });
-onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onKey);
+  window.removeEventListener("focus", onFocus);
+});
 </script>
 
 <template>
@@ -230,6 +241,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
         <Icon name="sparkles" :size="14" /> Assistant
       </button>
       <button class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="AI models" title="AI models" @click="state.aiKeysDialog = true"><Icon name="key" /></button>
+      <button class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="MCP server" title="MCP server" @click="state.mcpDialog = true"><Icon name="plug" /></button>
       <button class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="Back up and restore" title="Back up and restore" @click="state.backupDialog = 'export'">
         <Icon name="save" />
       </button>
@@ -334,6 +346,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
     </template>
 
     <AiKeysDialog v-if="state.aiKeysDialog" @close="state.aiKeysDialog = false" />
+    <McpDialog v-if="state.mcpDialog" @close="state.mcpDialog = false" />
     <BackupDialog v-if="state.backupDialog" :mode="state.backupDialog" @close="state.backupDialog = null" />
     <ConnectionDialog
       v-if="state.connectionDialog"

@@ -1,5 +1,6 @@
 import type {
   AiKeyStatus,
+  McpStatus,
   AppInfo,
   AzureResources,
   BlobDetails,
@@ -97,6 +98,14 @@ export const api = {
   aiKeys: () => request<AiKeyStatus[]>("GET", "/settings/ai-keys"),
   setAiKey: (id: string, key: string) => request<AiKeyStatus[]>("PUT", `/settings/ai-keys/${enc(id)}`, { key }),
   removeAiKey: (id: string) => request<AiKeyStatus[]>("DELETE", `/settings/ai-keys/${enc(id)}`),
+  mcp: {
+    status: () => request<McpStatus>("GET", "/settings/mcp"),
+    update: (patch: Partial<Pick<McpStatus, "enabled" | "manage" | "writeData">> & { port?: number }) => request<McpStatus>("PUT", "/settings/mcp", patch),
+    /** Replaces the token. The answer is the only place it can be read. */
+    newToken: () => request<{ token: string; status: McpStatus }>("POST", "/settings/mcp/token", {}),
+    /** Goes up when an MCP client changes something DBober stores. */
+    changes: () => request<{ changes: number }>("GET", "/settings/mcp/changes"),
+  },
   /** Desktop app only: saves a file in the Downloads folder and returns its path. */
   saveDownload: (name: string, content: string) => request<{ path: string }>("POST", "/desktop/save", { name, content }),
   login: (password: string) => request<{ ok: true }>("POST", "/auth/login", { password }),
