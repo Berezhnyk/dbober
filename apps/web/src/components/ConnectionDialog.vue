@@ -11,6 +11,7 @@ import {
   type DeltaStorage,
   type DeltaTableRef,
   type EntraMethod,
+  type FabricOptions,
 } from "../lib/api.ts";
 import { errorText, loadConnections, refreshSchema, state, toast } from "../lib/state.ts";
 import Icon from "./Icon.vue";
@@ -47,7 +48,7 @@ const form = reactive({
   endpointSuffix: c?.azure?.endpointSuffix ?? "",
   entraMethod: (c?.azure?.entraMethod ?? "default") as EntraMethod,
   tenantId: c?.azure?.tenantId ?? "",
-  clientId: c?.azure?.clientId ?? c?.delta?.clientId ?? "",
+  clientId: c?.azure?.clientId ?? c?.delta?.clientId ?? c?.fabric?.clientId ?? "",
   // Delta Lake
   storage: (c?.delta?.storage ?? "local") as DeltaStorage,
   location: c?.delta?.location ?? "",
@@ -62,6 +63,11 @@ const form = reactive({
   keyId: c?.delta?.keyId ?? "",
   lakeAccount: c?.delta?.accountName ?? "",
   lakeTenant: c?.delta?.tenantId ?? "",
+  // Fabric SQL
+  server: c?.kind === "fabric" ? (c.port === 1433 ? c.host : `${c.host},${c.port}`) : "",
+  lakehouse: c?.fabric?.database ?? "",
+  fabricAuth: (c?.fabric?.auth ?? "credentialChain") as FabricOptions["auth"],
+  fabricTenant: c?.fabric?.tenantId ?? "",
 });
 
 /** Hand-listed Delta tables as text: one "name = path" (or "schema.name = path") per line. */
@@ -135,6 +141,7 @@ watch(
 const KINDS: { value: ConnectionKind; label: string; hint: string }[] = [
   { value: "mysql", label: "MySQL", hint: "MySQL or MariaDB server" },
   { value: "delta", label: "Delta Lake", hint: "Delta tables on disk, S3, Azure or GCS" },
+  { value: "fabric", label: "Fabric SQL", hint: "A lakehouse's SQL endpoint or a warehouse" },
   { value: "azure-storage", label: "Azure Storage", hint: "Tables, Blobs and Queues" },
 ];
 
@@ -175,6 +182,7 @@ watch(
 );
 
 const isDelta = computed(() => form.kind === "delta");
+const isFabric = computed(() => form.kind === "fabric");
 /** The account in an abfss:// location (`onelake` for Microsoft Fabric), so the field can stay empty. */
 const lakeAccountFromLocation = computed(() => /^abfss:\/\/[^@/]+@([a-z0-9]+)\.(dfs|blob)\./i.exec(form.location.trim())?.[1]?.toLowerCase() ?? "");
 const storageInfo = computed(() => STORAGES.find((s) => s.value === form.storage)!);
@@ -299,6 +307,29 @@ function input(): ConnectionInput {
       },
     };
   }
+  if (isFabric.value) {
+    const keep = editing.value && form.keepPassword && !form.password;
+    const principal = form.fabricAuth === "servicePrincipal";
+    return {
+      kind: "fabric",
+      name: form.name.trim() || form.lakehouse.trim(),
+      host: form.server.trim(),
+      port: 1433,
+      user: "",
+      password: principal ? (keep ? undefined : form.password.trim()) : "",
+      color: form.color,
+      tags: allTags(),
+      readOnly: true,
+      assistant: form.assistant,
+      ssl: { enabled: true },
+      fabric: {
+        database: form.lakehouse.trim(),
+        auth: form.fabricAuth,
+        tenantId: form.fabricTenant.trim() || undefined,
+        clientId: principal ? form.clientId.trim() || undefined : undefined,
+      },
+    };
+  }
   if (isAzure.value) {
     const keep = editing.value && form.keepPassword && !form.password;
     return {
@@ -384,7 +415,7 @@ async function save() {
         <legend class="sr-only">Connection type</legend>
         <label v-for="k in KINDS" :key="k.value" class="kind" :class="{ 'kind--on': form.kind === k.value }">
           <input v-model="form.kind" type="radio" name="kind" :value="k.value" class="sr-only" @change="testResult = null" />
-          <Icon :name="k.value === 'mysql' ? 'database' : k.value === 'delta' ? 'layers' : 'cloud'" :size="18" />
+          <Icon :name="k.value === 'mysql' ? 'database' : k.value === 'delta' ? 'layers' : k.value === 'fabric' ? 'warehouse' : 'cloud'" :size="18" />
           <span class="kind__text">
             <strong>{{ k.label }}</strong>
             <small>{{ k.hint }}</small>
@@ -396,7 +427,7 @@ async function save() {
         <input
           v-model="form.name"
           class="input"
-          :placeholder="isDelta ? 'My lake' : isAzure ? form.accountName || 'My storage account' : `${form.user}@${form.host}`"
+          :placeholder="isDelta ? 'My lake' : isFabric ? form.lakehouse || 'My lakehouse' : isAzure ? form.accountName || 'My storage account' : `${form.user}@${form.host}`"
           autofocus
         />
       </label>
@@ -515,6 +546,58 @@ async function save() {
           <input v-model="form.keepPassword" type="checkbox" :disabled="Boolean(form.password)" />
           Keep the saved {{ lakeSecretLabel.toLowerCase() }}
         </label>
+      </template>
+
+      <template v-else-if="isFabric">
+        <label class="field">
+          <span>Server</span>
+          <input v-model="form.server" class="input mono" required spellcheck="false" autocomplete="off" placeholder="….datawarehouse.fabric.microsoft.com" />
+          <small>In Fabric, open the SQL analytics endpoint or warehouse, then Settings › SQL connection string.</small>
+        </label>
+        <label class="field">
+          <span>Database</span>
+          <input v-model="form.lakehouse" class="input mono" required spellcheck="false" autocomplete="off" placeholder="my_lakehouse" />
+          <small>The name of the lakehouse or warehouse.</small>
+        </label>
+        <label class="field">
+          <span>Sign in with</span>
+          <select v-model="form.fabricAuth" class="select">
+            <option value="credentialChain">Azure CLI or environment</option>
+            <option value="servicePrincipal">Service principal (client secret)</option>
+          </select>
+          <small v-if="form.fabricAuth === 'credentialChain'">
+            Uses <code>az login</code> on the machine running DBober, or AZURE_* environment variables.
+          </small>
+          <small v-else>Your Fabric admin has to allow service principals, and it needs access to the workspace.</small>
+        </label>
+        <div class="row">
+          <label class="field grow">
+            <span>Tenant id <span v-if="form.fabricAuth === 'credentialChain'" class="faint">(optional)</span></span>
+            <input v-model="form.fabricTenant" class="input mono" spellcheck="false" autocomplete="off" :required="form.fabricAuth === 'servicePrincipal'" />
+          </label>
+          <label v-if="form.fabricAuth === 'servicePrincipal'" class="field grow">
+            <span>Client id</span>
+            <input v-model="form.clientId" class="input mono" required spellcheck="false" autocomplete="off" />
+          </label>
+        </div>
+        <template v-if="form.fabricAuth === 'servicePrincipal'">
+          <label class="field">
+            <span>Client secret</span>
+            <input
+              v-model="form.password"
+              class="input mono"
+              type="password"
+              autocomplete="new-password"
+              :required="!(editing && form.keepPassword)"
+              :placeholder="editing && form.keepPassword ? 'Saved (leave empty to keep)' : ''"
+              @input="form.keepPassword = form.keepPassword && !form.password"
+            />
+          </label>
+          <label v-if="editing && props.connection?.hasPassword" class="check small">
+            <input v-model="form.keepPassword" type="checkbox" :disabled="Boolean(form.password)" />
+            Keep the saved client secret
+          </label>
+        </template>
       </template>
 
       <template v-else-if="isAzure">
@@ -639,11 +722,11 @@ async function save() {
             <option v-for="o in COLORS" :key="o.value" :value="o.value">{{ o.label }}</option>
           </select>
         </label>
-        <label v-if="isDelta" class="check grow ro" :data-color="form.color">
+        <label v-if="isDelta || isFabric" class="check grow ro" :data-color="form.color">
           <input type="checkbox" checked disabled />
           <span>
             Read-only
-            <small class="faint">DBober only reads Delta tables.</small>
+            <small class="faint">DBober only reads {{ isDelta ? "Delta tables" : "from Fabric" }}.</small>
           </span>
         </label>
         <label v-else class="check grow ro" :data-color="form.color">
@@ -690,7 +773,7 @@ async function save() {
         </span>
       </label>
 
-      <button v-if="!isDelta" type="button" class="disclosure" :aria-expanded="showAdvanced" @click="showAdvanced = !showAdvanced">
+      <button v-if="!isDelta && !isFabric" type="button" class="disclosure" :aria-expanded="showAdvanced" @click="showAdvanced = !showAdvanced">
         <Icon :name="showAdvanced ? 'chevronDown' : 'chevronRight'" :size="14" /> {{ isAzure ? "Advanced" : "Security and TLS" }}
       </button>
       <div v-if="showAdvanced && isAzure" class="advanced">
@@ -700,7 +783,7 @@ async function save() {
           <small>For sovereign clouds, such as core.chinacloudapi.cn. A connection string carries its own endpoints.</small>
         </label>
       </div>
-      <div v-else-if="showAdvanced && !isDelta" class="advanced">
+      <div v-else-if="showAdvanced && !isDelta && !isFabric" class="advanced">
         <label class="check">
           <input v-model="form.sslEnabled" type="checkbox" />
           Connect with TLS
@@ -725,7 +808,7 @@ async function save() {
       </div>
 
       <p class="faint small">
-        {{ isAzure || isDelta ? "Keys, SAS tokens, connection strings and client secrets" : "Passwords" }} are encrypted on the server and never sent back to the browser or the assistant.
+        {{ isAzure || isDelta || isFabric ? "Keys, SAS tokens, connection strings and client secrets" : "Passwords" }} are encrypted on the server and never sent back to the browser or the assistant.
       </p>
 
       <div v-if="testResult" class="notice" :class="testResult.ok ? 'notice--success' : 'notice--danger'" role="status">
@@ -864,7 +947,7 @@ async function save() {
 }
 .kinds {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: var(--space-2);
   margin: 0;
   padding: 0;

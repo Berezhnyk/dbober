@@ -7,13 +7,20 @@ export interface CliToken {
   expiresAt: number;
 }
 
+/** What may stand in `az --tenant`: on Windows the command goes through a shell. */
+export const TENANT = /^[\w.-]+$/;
+
 /**
- * Gets an Azure Storage access token from the Azure CLI (`az login`). DuckDB's Azure extension can
+ * Gets an Azure access token (for Azure Storage unless told otherwise) from the Azure CLI (`az login`). DuckDB's Azure extension can
  * ask the CLI itself, but its parser fails on the output of current CLI versions ("type must be
  * string, but is number"), so DBober runs the CLI and hands DuckDB the token.
  */
-export function azureCliToken(resource = "https://storage.azure.com", run = execFile): Promise<CliToken> {
+export function azureCliToken(resource = "https://storage.azure.com", { label = "Azure Storage", tenantId }: { label?: string; tenantId?: string } = {}, run = execFile): Promise<CliToken> {
   const args = ["account", "get-access-token", "--resource", resource, "--output", "json"];
+  if (tenantId) {
+    if (!TENANT.test(tenantId)) return Promise.reject(new DbError("The tenant id is a GUID or a domain name."));
+    args.push("--tenant", tenantId);
+  }
   return new Promise((resolvePromise, reject) => {
     run(
       process.platform === "win32" ? "az.cmd" : "az",
@@ -27,7 +34,7 @@ export function azureCliToken(resource = "https://storage.azure.com", run = exec
             new DbError(
               missing
                 ? "The Azure CLI (az) was not found on this computer. Install it and run `az login`, or use a service principal."
-                : `The Azure CLI has no token for Azure Storage: ${detail} Run \`az login\` and try again.`,
+                : `The Azure CLI has no token for ${label}: ${detail} Run \`az login\` and try again.`,
               { code: "azure_sign_in" },
             ),
           );

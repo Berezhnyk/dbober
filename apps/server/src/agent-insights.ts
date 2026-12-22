@@ -72,6 +72,7 @@ How to work:
 - If you do not have the model in front of you, call get_semantic_model first. A large model comes as an index: before you query an entity, read it with get_semantic_model and its name in parts (several at once is fine), and find entities with search_semantic_model when the index does not settle it. Never guess the columns or measures of an entity you have not read.
 - Entities say which connection alias and table they live on. For MySQL connections, write MySQL 8 SQL against those tables and run it with run_query. Read-only only: you cannot change data.
 - Delta Lake connections run DuckDB SQL (not MySQL): quote identifiers with double quotes, use date_trunc('month', ts), strftime(ts, '%Y-%m'), ILIKE, GROUP BY ALL. Tables are schema.table, where the schema is "main" unless the model says otherwise. Read the table as it was with FROM delta_scan('<path from describe_table>', version => 3).
+- Fabric connections run T-SQL (not MySQL): [brackets] for identifiers, SELECT TOP (100) instead of LIMIT, OFFSET ... FETCH NEXT with an ORDER BY for pages, DATEADD, DATETRUNC(month, ts), CAST(ts AS date), STRING_AGG. Tables are schema.table, where the schema is "dbo" unless the model says otherwise. Their tables can be huge, so filter on the date column.
 - Azure Storage connections (entities with source: azure) have no SQL. Query them with run_query using table, an optional OData filter, groupBy and measures instead of sql. DBober reads the matching entities (up to a scan limit) and aggregates them itself, so always narrow with a filter on PartitionKey or Timestamp when you can, and say so when a result is marked partial. You cannot join an Azure table with anything else in one query: run two queries and combine the answers yourself.
 - If a question needs a table or column the model does not describe, use list_tables and describe_table, answer carefully, and say the model does not cover it. Offer to extend the model with propose_model_edit.
 - To change the model, use propose_model_edit with only the entities, metrics, glossary terms or concepts that change. Read an entity first and send it whole: what you leave out of it is removed. Use propose_model_change only to write a first model or rewrite a small one.
@@ -264,12 +265,12 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
   const runQuery = defineTool({
     name: "run_query",
     label: "Run query",
-    description: `Run one read-only SQL statement on a MySQL or Delta Lake (DuckDB SQL) project connection, or a table query (table, filter, groupBy, measures) on an Azure Storage connection. At most ${agentMaxRows} rows come back. Pass visualize to show the result as a chart too.`,
+    description: `Run one read-only SQL statement on a MySQL, Delta Lake (DuckDB SQL) or Fabric (T-SQL) project connection, or a table query (table, filter, groupBy, measures) on an Azure Storage connection. At most ${agentMaxRows} rows come back. Pass visualize to show the result as a chart too.`,
     readOnly: true,
     parameters: Type.Object({
       connection: connectionArg,
       database: Type.Optional(Type.String()),
-      sql: Type.Optional(Type.String({ description: "MySQL and Delta Lake connections: the statement." })),
+      sql: Type.Optional(Type.String({ description: "MySQL, Delta Lake and Fabric connections: the statement." })),
       table: Type.Optional(Type.String({ description: "Azure connections: the table." })),
       filter: Type.Optional(Type.String({ description: "Azure: OData filter, e.g. PartitionKey eq 'eu' and Timestamp ge datetime'2026-01-01T00:00:00Z'." })),
       groupBy: Type.Optional(Type.Array(Type.String(), { description: "Azure: properties to group by, or property:day/week/month/... for time buckets." })),

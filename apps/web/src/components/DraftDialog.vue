@@ -81,7 +81,7 @@ async function draft() {
         <section v-for="s in shown" :key="s.connection">
           <label class="source">
             <input type="checkbox" :checked="allPicked(s.free)" :indeterminate="!allPicked(s.free) && s.free.some((r) => picked.has(r.key))" :disabled="!s.free.length" @change="toggleAll(s.free)" />
-            <Icon :name="s.kind === 'azure-storage' ? 'cloud' : s.kind === 'delta' ? 'layers' : 'database'" :size="13" />
+            <Icon :name="s.kind === 'azure-storage' ? 'cloud' : s.kind === 'delta' ? 'layers' : s.kind === 'fabric' ? 'warehouse' : 'database'" :size="13" />
             <strong>{{ s.connection }}</strong>
             <span class="faint small">{{ query ? `${s.rows.length} of ${s.tables.length}` : s.tables.length }} table{{ s.tables.length === 1 ? "" : "s" }}</span>
           </label>

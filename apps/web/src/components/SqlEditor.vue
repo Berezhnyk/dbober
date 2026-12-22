@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment } from "@codemirror/commands";
-import { MySQL, PostgreSQL, sql, type SQLNamespace } from "@codemirror/lang-sql";
+import { MSSQL, MySQL, PostgreSQL, sql, type SQLNamespace } from "@codemirror/lang-sql";
 import { bracketMatching, HighlightStyle, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import { Compartment, EditorState, Prec } from "@codemirror/state";
 import {
@@ -16,10 +16,10 @@ import {
 } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { splitStatements } from "../../../server/src/sql.ts";
+import { splitStatements, type SqlDialect } from "../../../server/src/sql.ts";
 
 /** CodeMirror 6 with MySQL highlighting and completion from the open database's schema. */
-const props = withDefaults(defineProps<{ modelValue: string; schema?: SQLNamespace; defaultTable?: string; readonly?: boolean; minimal?: boolean; dialect?: "mysql" | "duckdb" }>(), {
+const props = withDefaults(defineProps<{ modelValue: string; schema?: SQLNamespace; defaultTable?: string; readonly?: boolean; minimal?: boolean; dialect?: SqlDialect }>(), {
   readonly: false,
   minimal: false,
 });
@@ -62,7 +62,7 @@ const theme = EditorView.theme({
 
 function sqlLanguage() {
   // DuckDB (Delta Lake) is closest to PostgreSQL: double-quoted identifiers, no backticks.
-  return sql({ dialect: props.dialect === "duckdb" ? PostgreSQL : MySQL, schema: props.schema, defaultTable: props.defaultTable, upperCaseKeywords: true });
+  return sql({ dialect: props.dialect === "duckdb" ? PostgreSQL : props.dialect === "tsql" ? MSSQL : MySQL, schema: props.schema, defaultTable: props.defaultTable, upperCaseKeywords: true });
 }
 
 /** The selection, or the statement under the cursor. */
@@ -71,7 +71,7 @@ function currentText(): string {
   const { from, to } = view.state.selection.main;
   if (from !== to) return view.state.sliceDoc(from, to);
   const doc = view.state.doc.toString();
-  const statements = splitStatements(doc);
+  const statements = splitStatements(doc, props.dialect);
   for (let i = 0; i < statements.length; i++) {
     const s = statements[i]!;
     const end = (statements[i + 1]?.offset ?? doc.length + 1) - 1;

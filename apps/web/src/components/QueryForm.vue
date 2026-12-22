@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { api, type Project, type ReportParam, type ReportQuery, type WidgetData } from "../lib/api.ts";
 import { connectionById, errorText } from "../lib/state.ts";
 import Icon from "./Icon.vue";
+import { dialectOf } from "../../../server/src/sql.ts";
 import SqlEditor from "./SqlEditor.vue";
 
 /**
@@ -27,6 +28,7 @@ const isAzure = computed(() => {
   const pc = props.project.connections.find((c) => c.alias === q.value.connection);
   return connectionById(pc?.connectionId)?.kind === "azure-storage";
 });
+const dialect = computed(() => dialectOf(connectionById(props.project.connections.find((c) => c.alias === q.value.connection)?.connectionId)?.kind));
 const AGGS = ["count", "count_distinct", "sum", "avg", "min", "max"];
 const BUCKETS = ["hour", "day", "week", "month", "year"];
 const groupText = ref(Array.isArray(q.value.groupBy) ? q.value.groupBy.join(", ") : "");
@@ -128,7 +130,7 @@ if (ready.value) void run();
       </button>
     </div>
     <div v-if="!isAzure" class="sql">
-      <SqlEditor v-model="q.sql" minimal @run="run" />
+      <SqlEditor v-model="q.sql" minimal :dialect="dialect" @run="run" />
     </div>
     <template v-else>
       <label class="field">

@@ -1,13 +1,14 @@
 # DBober
 
-A lightweight web client for MySQL, Azure Storage and Delta Lake, with an AI assistant built in.
+A lightweight web client for MySQL, Azure Storage, Delta Lake and Microsoft Fabric, with an AI assistant built in.
 
-- **Connections**: save as many MySQL servers, Azure Storage accounts and Delta lakes as you like. Passwords are encrypted on the server (AES-256-GCM) and never sent back to the browser or the assistant. Give them a colour, group them in the sidebar by tags of your own (`production`, `client A`, ...), and mark production as read-only.
+- **Connections**: save as many MySQL servers, Azure Storage accounts, Delta lakes and Fabric lakehouses as you like. Passwords are encrypted on the server (AES-256-GCM) and never sent back to the browser or the assistant. Give them a colour, group them in the sidebar by tags of your own (`production`, `client A`, ...), and mark production as read-only.
 - **Browse and edit**: a schema tree, a fast data grid with filters, sorting and paging, inline editing, and structure editing (columns, indexes, foreign keys, create/rename/drop) that always shows the SQL before it runs.
 - **Query**: a CodeMirror editor with MySQL highlighting and schema autocomplete, multiple result sets, cancel, history, saved queries, CSV/JSON export.
 - **Relations**: an ER diagram of each database from its foreign keys, with focus on one table and its neighbours.
 - **Azure Storage**: connect with a connection string, an account key, a SAS token or Microsoft Entra ID. Browse and edit **Tables** (OData filters, typed properties), **Blobs** (folders, preview, upload, download) and **Queues** (peek, send, dequeue, clear).
 - **Delta Lake** (read-only): point DBober at a folder or bucket of Delta tables (local, S3, MinIO, R2, Azure, Google Cloud Storage) and query them with SQL through an embedded DuckDB. Browse rows, see each table's commit history, and read any earlier version (time travel).
+- **Microsoft Fabric** (read-only): query a lakehouse through its SQL analytics endpoint, or a warehouse, in T-SQL. Fabric's engine does the work, so it suits very large tables.
 - **Projects**: group connections into a project, describe what the data means in a versioned YAML **semantic model**, ask questions in project **conversations**, and keep the answers as **reports**: standalone pages of KPI labels, charts, tables and text that re-run their queries when opened.
 - **Assistant**: [klymbak](https://github.com/klymbak/klymbak) runs an agent with database tools. It reads your schema, writes and explains queries, fixes failing ones, and can change data, but every change waits for you to approve the exact SQL (which you can edit first). It never writes to read-only connections. A long query can be stopped on its own while the assistant carries on.
 - **MCP server**: let Claude Code, Claude Desktop and other AI tools work with your connections, projects, semantic models, knowledge and reports.
@@ -75,7 +76,7 @@ A **Delta Lake** connection reads [Delta tables](https://delta.io) through an em
 | Azure Data Lake / Blob | `abfss://container@account.dfs.core.windows.net/path` or `az://container/path` | connection string (a SAS one works), account key, service principal, the default credential chain, or anonymous for public containers |
 | Google Cloud Storage | `gs://bucket/path` | HMAC key id and secret |
 
-**Microsoft Fabric**: a lakehouse's tables are Delta tables in OneLake. Use Azure storage, the **ABFS path** from the lakehouse's *Tables › Properties* as the location (`abfss://<workspace>@onelake.dfs.fabric.microsoft.com/<lakehouse>/Tables`), and a service principal or the default credential chain (`az login` on your computer for the desktop app). The account name `onelake` is filled in from the location.
+**Microsoft Fabric**: a lakehouse's tables are Delta tables in OneLake. Use Azure storage, the **ABFS path** from the lakehouse's *Tables › Properties* as the location (`abfss://<workspace>@onelake.dfs.fabric.microsoft.com/<lakehouse>/Tables`), and a service principal or the default credential chain (`az login` on your computer for the desktop app). The account name `onelake` is filled in from the location. For large tables, use a Fabric SQL connection instead (below).
 
 - **Querying**: DuckDB SQL in the query tab (`SELECT`, `DESCRIBE`, `SUMMARIZE`, `PIVOT`, `EXPLAIN`). Each table is a view, so `SELECT * FROM orders` and `FROM sales.orders` work. Writes, `ATTACH`, `COPY`, `INSTALL` and reading files outside the lake are refused.
 - **History and time travel**: the **History** tab lists each commit (operation, who, when, rows added and removed). Open any version's data, a query for it, or a comparison with the version before. In a query, `delta_scan('<table path>', version => 3)` reads an earlier version.
@@ -90,6 +91,16 @@ The Docker image includes the DuckDB extensions and a demo lake: add a Delta Lak
 | `DBOBER_DELTA_LOCAL_ROOTS` | `/lake` in Docker, anywhere elsewhere | Folders local lakes may live in, comma-separated; `off` turns local lakes off. DBober's data folder is always refused. |
 | `DBOBER_DUCKDB_MEMORY_LIMIT` | `1GB` | Memory one lake may use. |
 | `DBOBER_DUCKDB_THREADS` | 4 | Threads one lake may use. |
+
+## Microsoft Fabric
+
+A **Fabric SQL** connection reads a lakehouse through its SQL analytics endpoint, or a warehouse. Fabric runs the queries, so a table with many files, or with many deletion vectors from frequent updates, opens much faster than through a Delta Lake connection. It has no commit history or time travel; use a Delta Lake connection for those.
+
+- **Server**: in Fabric, open the SQL analytics endpoint (or warehouse), then *Settings › SQL connection string*. It ends in `.datawarehouse.fabric.microsoft.com`. DBober connects on TCP port 1433, which some firewalls and VPNs block.
+- **Database**: the name of the lakehouse or warehouse.
+- **Sign-in**: the Azure CLI (`az login` on the machine running DBober), `AZURE_*` environment variables, a managed identity, or a service principal. Fabric has no user names and passwords. Set the tenant id when the workspace is in another tenant than your default one.
+- **Querying**: T-SQL. Tables outside the `dbo` schema are written `schema.table`. DBober runs only `SELECT`, `WITH` and `DECLARE`; everything else is refused, also on a warehouse. Decimals with more than 15 digits are shown exactly in a table's data, but rounded in query results unless you cast them to `varchar`.
+- New rows can take a moment to appear: Fabric syncs the endpoint with the lakehouse in the background.
 | `DBOBER_AZURE_CREDENTIAL_CHAIN` | `cli;env` in the desktop app | DuckDB's chain for Azure lakes that use the default credential chain, such as `cli;env;managed_identity`. |
 | `DBOBER_DUCKDB_DOWNLOAD` | `1` in the desktop app | `1` downloads missing DuckDB extensions from PyPI on first use. |
 
@@ -355,6 +366,7 @@ pnpm dev        # API on :8080 (node --watch), UI on :5173 with a proxy to the A
 pnpm test       # unit tests; set DBOBER_TEST_MYSQL=root:dbober@127.0.0.1:3307 to also run the MySQL tests,
                 # and DBOBER_TEST_AZURITE=127.0.0.1 for the Azure Storage tests (start Azurite with
                 # `cd apps/server && npx azurite --inMemoryPersistence`, seed it with `node scripts/seed-azurite.ts`)
+                # and DBOBER_TEST_MSSQL=sa:<password>@127.0.0.1:1433 for the Fabric SQL tests, which run on a SQL Server container
                 # The Delta Lake tests need the DuckDB extensions: `pnpm --filter server fetch-duckdb-extensions`
 node apps/server/scripts/seed-demo-project.ts   # add the sample project to a running DBober
                 # (DBOBER_URL, DEMO_MYSQL_HOST, DEMO_MYSQL_PORT, DEMO_MYSQL_ROOT_PASSWORD)
@@ -363,7 +375,7 @@ pnpm build      # the web UI into apps/web/dist, which the API serves
 ```
 
 ```
-apps/server   Node 22 + Hono API, mysql2, the Azure Storage SDKs, DuckDB (Delta Lake), SQLite (node:sqlite) for DBober's own data, the klymbak agent
+apps/server   Node 22 + Hono API, mysql2, tedious (Fabric SQL), the Azure Storage SDKs, DuckDB (Delta Lake), SQLite (node:sqlite) for DBober's own data, the klymbak agent
 apps/web      Vue 3 + Vite UI: CodeMirror 6, Vue Flow + dagre, ECharts, @klymbak/vue
 demo/         the sample "shop" schema for the demo MySQL, the sample project's model and report, and a
               demo Delta lake (demo/delta, made by generate.py)

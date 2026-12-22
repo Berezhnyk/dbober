@@ -1,4 +1,20 @@
-/** SQL text helpers: quoting, statement splitting and classification. MySQL dialect. */
+/** SQL text helpers: quoting, statement splitting and classification. MySQL dialect; tsql.ts has Fabric's. */
+
+import { isReadOnlyTsql, splitTsql } from "./tsql.ts";
+import type { ConnectionKind } from "./types.ts";
+
+/** The SQL a connection speaks: MySQL, DuckDB for Delta Lake, T-SQL for Fabric. */
+export type SqlDialect = "mysql" | "duckdb" | "tsql";
+
+export function dialectOf(kind: ConnectionKind | undefined): SqlDialect {
+  return kind === "delta" ? "duckdb" : kind === "fabric" ? "tsql" : "mysql";
+}
+
+export interface SqlStatement {
+  sql: string;
+  /** Where the statement starts in the script. */
+  offset: number;
+}
 
 export function quoteId(name: string): string {
   return "`" + name.replace(/`/g, "``") + "`";
@@ -12,8 +28,9 @@ export function qualified(schema: string, table: string): string {
  * Splits a script into statements on `;`, respecting quotes, backticks and comments.
  * Returns each statement trimmed with its start offset in the original text.
  */
-export function splitStatements(script: string): { sql: string; offset: number }[] {
-  const out: { sql: string; offset: number }[] = [];
+export function splitStatements(script: string, dialect: SqlDialect = "mysql"): SqlStatement[] {
+  if (dialect === "tsql") return splitTsql(script);
+  const out: SqlStatement[] = [];
   let start = 0;
   let i = 0;
   const n = script.length;
@@ -112,6 +129,11 @@ export function isReadOnly(sql: string): boolean {
   if (keyword === "WITH" && /\b(INSERT|UPDATE|DELETE|REPLACE)\b/.test(text)) return false;
   if (keyword === "EXPLAIN" && /\bANALYZE\b/.test(text) && /\b(INSERT|UPDATE|DELETE|REPLACE)\b/.test(text)) return false;
   return true;
+}
+
+/** Whether a query may run where only reads are allowed. Delta Lake checks its own, with DuckDB's parser. */
+export function mayRead(sql: string, dialect: SqlDialect): boolean {
+  return dialect === "duckdb" || (dialect === "tsql" ? isReadOnlyTsql(sql) : isReadOnly(sql));
 }
 
 /** True for statements that return rows. */

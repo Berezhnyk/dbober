@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import type { SqlDialect } from "./sql.ts";
 
 /**
  * What keeps the event log safe to pass on: the values in a query, the values databases quote in
@@ -6,7 +7,7 @@ import { homedir } from "node:os";
  * written. Table and column names stay, since a log without them explains nothing.
  */
 
-export type SqlDialect = "mysql" | "duckdb";
+export type { SqlDialect };
 
 const MAX_SQL_READ = 100_000;
 const MAX_SQL = 4_000;
@@ -38,6 +39,11 @@ export function maskSql(sql: string, dialect: SqlDialect = "mysql"): string {
       word = "";
     } else if (c === '"' || c === "`") {
       const end = quoted(i, c, false);
+      out += s.slice(i, end);
+      i = end;
+      word = "";
+    } else if (dialect === "tsql" && c === "[") {
+      const end = quoted(i, "]", false);
       out += s.slice(i, end);
       i = end;
       word = "";

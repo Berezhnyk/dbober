@@ -39,7 +39,12 @@ const context = computed(() => {
           tab.database ? `Schema: ${tab.database}` : "No schema selected",
           ...(tab.asOf ? [`Viewing the table as of ${tab.asOf.version != null ? `version ${tab.asOf.version}` : tab.asOf.timestamp}`] : []),
         ]
-      : [
+      : conn?.kind === "fabric"
+        ? [
+            `Fabric SQL connection: ${conn.name} (connection_id ${tab.connectionId}, lakehouse ${conn.fabric?.database ?? "?"}, read-only, T-SQL)`,
+            tab.database ? `Schema: ${tab.database}` : "No schema selected",
+          ]
+        : [
           `Connection: ${conn?.name ?? "unknown"} (connection_id ${tab.connectionId}, ${conn?.host}:${conn?.port}${conn?.readOnly ? ", read-only" : ""})`,
           tab.database ? `Database: ${tab.database}` : "No database selected",
         ];

@@ -68,7 +68,7 @@ const DESCRIPTIONS: Record<string, string> = {
   update_report: "Save a new version of an existing report. Send the full new spec (get_report returns the current one, get_guide topic \"reports\" explains it). Older versions are kept.",
 };
 
-export const MCP_INSTRUCTIONS = `DBober is a database client for MySQL, Delta Lake (DuckDB SQL) and Azure Storage. These tools use the connections, projects, semantic models, knowledge and reports saved in it.
+export const MCP_INSTRUCTIONS = `DBober is a database client for MySQL, Delta Lake (DuckDB SQL), Microsoft Fabric (T-SQL) and Azure Storage. These tools use the connections, projects, semantic models, knowledge and reports saved in it.
 
 - Databases: list_connections gives connection ids; then list_databases, list_tables, describe_table and run_query (read-only).
 - Projects group connections under aliases. list_projects gives project ids; get_project shows its connections, pinned knowledge and reports.
@@ -211,7 +211,7 @@ export function createMcpTools(deps: McpToolDeps): McpTool[] {
   const secretNote =
     "What you pass as password goes through this conversation. To avoid that, leave it out: the connection is saved without it and the person adds it in DBober's connection dialog.";
   const settings = {
-    host: Type.Optional(Type.String({ description: "MySQL: host name." })),
+    host: Type.Optional(Type.String({ description: "MySQL: host name. Fabric: the server, <id>.datawarehouse.fabric.microsoft.com." })),
     port: Type.Optional(Type.Integer({ description: "MySQL: port, 3306 by default." })),
     user: Type.Optional(Type.String({ description: "MySQL: user name." })),
     password: Type.Optional(Type.String({ description: "The MySQL password, or the connection string, account key, SAS token, client secret or secret access key." })),
@@ -263,9 +263,20 @@ export function createMcpTools(deps: McpToolDeps): McpTool[] {
         { description: "Delta Lake connections." },
       ),
     ),
+    fabric: Type.Optional(
+      Type.Object(
+        {
+          database: Type.Optional(Type.String({ description: "The lakehouse or warehouse name." })),
+          auth: Type.Optional(StringEnum(["credentialChain", "servicePrincipal"])),
+          tenantId: Type.Optional(Type.String()),
+          clientId: Type.Optional(Type.String()),
+        },
+        { description: "Fabric SQL connections. credentialChain (the default) uses the Azure sign-in on DBober's machine; servicePrincipal needs tenantId, clientId and the client secret as password." },
+      ),
+    ),
     color: Type.Optional(StringEnum(["none", "green", "blue", "violet", "amber", "red"])),
     tags: Type.Optional(Type.Array(Type.String(), { description: "The sidebar groups connections by these. Replaces the current tags." })),
-    read_only: Type.Optional(Type.Boolean({ description: "Refuse every write on this connection. Delta Lake always is." })),
+    read_only: Type.Optional(Type.Boolean({ description: "Refuse every write on this connection. Delta Lake and Fabric always are." })),
   };
 
   /** A saved connection a client may use, or an error that says why not. */
@@ -282,8 +293,8 @@ export function createMcpTools(deps: McpToolDeps): McpTool[] {
     "create_connection",
     "Add a connection",
     "manage",
-    `Save a new connection. MySQL needs host and user, Azure Storage needs azure, Delta Lake needs delta. ${secretNote} Connections coloured red (production) start with assistant access off, so only the person can use them until they turn it on.`,
-    Type.Object({ kind: StringEnum(["mysql", "azure-storage", "delta"]), name: Type.String(), ...settings }),
+    `Save a new connection. MySQL needs host and user, Azure Storage needs azure, Delta Lake needs delta, Fabric needs host and fabric. ${secretNote} Connections coloured red (production) start with assistant access off, so only the person can use them until they turn it on.`,
+    Type.Object({ kind: StringEnum(["mysql", "azure-storage", "delta", "fabric"]), name: Type.String(), ...settings }),
     ({ read_only, ...input }) => {
       const conn = store.createConnection(parseConnection({ ...input, readOnly: read_only, assistant: input.color !== "red" }));
       return `Saved connection "${conn.name}" (id ${conn.id})${conn.hasPassword ? "" : ", without a password or key"}.${conn.assistant ? " Check it with test_connection." : " It is red, so assistant access is off: the person can turn it on in the connection dialog."}`;
@@ -296,12 +307,13 @@ export function createMcpTools(deps: McpToolDeps): McpTool[] {
     "manage",
     `Change a saved connection; settings you leave out stay as they are. To change where or how it connects (host, port, user, TLS, account, location), send the password or key again: a saved one is never sent to a new place. ${secretNote} You can turn read_only on, but only the person can turn it off, or change assistant access.`,
     Type.Object({ ...connectionArg, name: Type.Optional(Type.String()), ...settings }),
-    async ({ connection_id, read_only, azure: azurePatch, delta: deltaPatch, ssl: sslPatch, ...patch }) => {
+    async ({ connection_id, read_only, azure: azurePatch, delta: deltaPatch, fabric: fabricPatch, ssl: sslPatch, ...patch }) => {
       const current = usable(connection_id);
-      if (read_only === false && current.readOnly && current.kind !== "delta")
+      if (read_only === false && current.readOnly && current.kind !== "delta" && current.kind !== "fabric")
         throw new DbError(`"${current.name}" is read-only in DBober, and only the person can turn that off, in the connection dialog.`, { status: 403 });
       if (azurePatch && current.kind !== "azure-storage") throw new DbError("azure settings only fit an Azure Storage connection.");
       if (deltaPatch && current.kind !== "delta") throw new DbError("delta settings only fit a Delta Lake connection.");
+      if (fabricPatch && current.kind !== "fabric") throw new DbError("fabric settings only fit a Fabric SQL connection.");
       const before = parseConnection(current);
       const next = parseConnection({
         ...current,
@@ -309,6 +321,7 @@ export function createMcpTools(deps: McpToolDeps): McpTool[] {
         ssl: { ...current.ssl, ...sslPatch },
         ...(current.azure ? { azure: { ...current.azure, ...azurePatch } } : {}),
         ...(current.delta ? { delta: { ...current.delta, ...deltaPatch } } : {}),
+        ...(current.fabric ? { fabric: { ...current.fabric, ...fabricPatch } } : {}),
         readOnly: read_only ?? current.readOnly,
         assistant: current.assistant,
       });
@@ -703,7 +716,7 @@ function rename(text: string) {
 
 /** Where and how a connection signs in: everything its saved secret would be sent with. */
 function target(c: ReturnType<typeof parseConnection>) {
-  return JSON.stringify([c.kind, c.host, c.port, c.user, c.ssl, c.azure ?? null, c.delta ?? null]);
+  return JSON.stringify([c.kind, c.host, c.port, c.user, c.ssl, c.azure ?? null, c.delta ?? null, c.fabric ?? null]);
 }
 
 function confirmName(actual: string, given: string) {

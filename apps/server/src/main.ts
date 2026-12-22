@@ -13,6 +13,7 @@ import { PasswordAuth } from "./auth.ts";
 import { config } from "./config.ts";
 import { SecretBox } from "./crypto.ts";
 import { DeltaService } from "./delta.ts";
+import { FabricService } from "./fabric.ts";
 import { SqlEngines } from "./engines.ts";
 import { log } from "./log.ts";
 import { createLogsApi, describeAzureCall, describeSqlCall } from "./log-export.ts";
@@ -52,7 +53,7 @@ const delta = new DeltaService(store, {
   azureChain: config.azureCredentialChain,
 });
 const connection = (id: string) => store.getConnection(id);
-const db = log.watch(new SqlEngines(store, delta), describeSqlCall(connection));
+const db = log.watch(new SqlEngines(store, delta, new FabricService(store, { azureChain: config.azureCredentialChain })), describeSqlCall(connection));
 const azure = log.watch(new AzureStorageService(store), describeAzureCall(connection));
 db.inDocker = config.inDocker;
 const auth = new PasswordAuth({

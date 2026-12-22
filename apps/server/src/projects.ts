@@ -5,7 +5,7 @@ import { DbError, type MySqlService } from "./mysql.ts";
 import { fillParams, normalizeSpec, type SpecConnection, type SqlDialect } from "./reports.ts";
 import { draftConcepts, enumValues } from "./ontology.ts";
 import { checkAgainstSchema, draftModel, parseModel, splitTable, type AzureTableSample, type SemanticModel } from "./semantic.ts";
-import { isReadOnly, splitStatements } from "./sql.ts";
+import { dialectOf, mayRead, splitStatements } from "./sql.ts";
 import type { Store } from "./store.ts";
 import type { ConnectionKind, DraftSource, DraftTable, ModelProblem, ModelVersion, Project, ProjectConnection, ProjectInput, ReportQuery, ReportSpec, WidgetData } from "./types.ts";
 
@@ -40,7 +40,7 @@ export class ProjectService {
   /** How SQL literals are written for a project connection (by alias or id). */
   dialect(project: Project, ref: string): SqlDialect {
     const pc = project.connections.find((c) => c.alias === ref || c.connectionId === ref);
-    return pc && this.kindOf(pc) === "delta" ? "duckdb" : "mysql";
+    return dialectOf(pc && this.kindOf(pc));
   }
 
   /** The project's connections with their kinds, for checking models and report specs. */
@@ -71,7 +71,7 @@ export class ProjectService {
         if (!alias) alias = "db";
         if (aliases.has(alias)) throw new DbError(`The alias "${alias}" is used twice. Each connection in a project needs its own alias.`, { status: 400 });
         aliases.add(alias);
-        const database = typeof raw.database === "string" && raw.database.trim() ? raw.database.trim() : conn.kind === "delta" ? "main" : null;
+        const database = typeof raw.database === "string" && raw.database.trim() ? raw.database.trim() : conn.kind === "delta" ? "main" : conn.kind === "fabric" ? "dbo" : null;
         connections.push({ connectionId, alias, database });
       }
     }
@@ -98,15 +98,16 @@ export class ProjectService {
   }
 
   /**
-   * Runs a query on a project connection: one read-only statement on MySQL, or a table query
+   * Runs a query on a project connection: one read-only statement on a SQL connection, or a table query
    * on Azure Storage (filtered by the service, then grouped and aggregated here).
    */
   async query(project: Project, q: ReportQuery, options: { maxRows?: number; signal?: AbortSignal } = {}): Promise<WidgetData> {
     const pc = this.resolve(project, q.connection);
-    if (this.kindOf(pc) === "azure-storage") return this.azureQuery(pc, q, options.maxRows ?? this.maxRows, options.signal);
-    if (!q.sql) throw new DbError(`"${pc.alias}" is a ${this.kindOf(pc) === "delta" ? "Delta Lake" : "MySQL"} connection: send sql.`, { status: 400 });
-    if (splitStatements(q.sql).length !== 1) throw new DbError("Send exactly one statement.", { status: 400 });
-    if (this.kindOf(pc) !== "delta" && !isReadOnly(q.sql)) throw new DbError("Only read-only statements (SELECT, WITH, SHOW) can run here.", { status: 403, code: "read_only" });
+    const kind = this.kindOf(pc);
+    if (kind === "azure-storage") return this.azureQuery(pc, q, options.maxRows ?? this.maxRows, options.signal);
+    if (!q.sql) throw new DbError(`"${pc.alias}" is a ${{ mysql: "MySQL", delta: "Delta Lake", fabric: "Fabric SQL" }[kind]} connection: send sql.`, { status: 400 });
+    if (splitStatements(q.sql, dialectOf(kind)).length !== 1) throw new DbError("Send exactly one statement.", { status: 400 });
+    if (!mayRead(q.sql, dialectOf(kind))) throw new DbError("Only read-only statements (SELECT, WITH, SHOW) can run here.", { status: 403, code: "read_only" });
     const result = await this.db.run(pc.connectionId, q.sql, {
       database: q.database ?? pc.database ?? undefined,
       maxRows: options.maxRows ?? this.maxRows,
@@ -232,9 +233,9 @@ export class ProjectService {
     }
   }
 
-  /** The databases a draft describes on a connection: a Delta Lake's schemas are its top folders. */
+  /** The databases a draft describes on a connection: a Delta Lake's schemas are its top folders, a Fabric lakehouse has its own. */
   private async draftDatabases(pc: ProjectConnection): Promise<string[]> {
-    if (this.kindOf(pc) === "delta") return this.db.databases(pc.connectionId);
+    if (this.kindOf(pc) === "delta" || this.kindOf(pc) === "fabric") return this.db.databases(pc.connectionId);
     return pc.database ? [pc.database] : [];
   }
 

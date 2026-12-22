@@ -224,6 +224,9 @@ onBeforeUnmount(() => {
         <span v-else-if="activeConnection.kind === 'delta'" class="faint mono topbar__lake" :title="activeConnection.delta?.location">
           <Icon name="layers" :size="12" class="inline-icon" /> {{ activeConnection.delta?.location ?? "Delta Lake" }}
         </span>
+        <span v-else-if="activeConnection.kind === 'fabric'" class="faint mono topbar__lake" :title="activeConnection.host">
+          <Icon name="warehouse" :size="12" class="inline-icon" /> {{ activeConnection.fabric?.database ?? "Fabric SQL" }}
+        </span>
         <span v-else class="faint mono">{{ activeConnection.user }}@{{ activeConnection.host }}:{{ activeConnection.port }}</span>
         <span v-if="activeConnection.readOnly" class="badge badge--warning"><Icon name="lock" :size="11" />&nbsp;read-only</span>
         <span v-if="activeConnection.color === 'red'" class="badge badge--danger">production</span>

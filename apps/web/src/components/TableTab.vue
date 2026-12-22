@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from "vue";
 import { api, type TableDetails } from "../lib/api.ts";
+import { firstRows } from "../lib/dialect.ts";
 import { askAi, connectionById, errorText, openQueryTab, schemaVersion, toast, type Tab } from "../lib/state.ts";
 import DeltaHistoryView from "./DeltaHistory.vue";
 import Icon from "./Icon.vue";
@@ -12,7 +13,8 @@ const props = defineProps<{ tab: Tab }>();
 const details = shallowRef<TableDetails | null>(null);
 const error = ref<string | null>(null);
 
-const isDelta = computed(() => connectionById(props.tab.connectionId)?.kind === "delta");
+const kind = computed(() => connectionById(props.tab.connectionId)?.kind);
+const isDelta = computed(() => kind.value === "delta");
 
 /** What `details` were loaded for. */
 let loadedFor = "";
@@ -52,13 +54,6 @@ const VIEWS = computed(() => [
   { id: "ddl", label: "DDL", icon: "code" } as const,
 ]);
 
-/** The table as it is written in a new query: DuckDB SQL for Delta Lake, MySQL otherwise. */
-const tableRef = computed(() => {
-  const q = (n: string) => `"${n.replaceAll('"', '""')}"`;
-  if (!isDelta.value) return `\`${props.tab.table}\``;
-  return props.tab.database === "main" ? q(props.tab.table!) : `${q(props.tab.database!)}.${q(props.tab.table!)}`;
-});
-
 async function copyDdl() {
   await navigator.clipboard?.writeText(details.value?.ddl ?? "");
   toast("Copied the DDL.");
@@ -89,7 +84,7 @@ function ask() {
       </button>
       <span class="views__path faint mono">{{ tab.database }}.{{ tab.table }}</span>
       <span class="toolbar__spacer" />
-      <button class="btn btn--ghost btn--sm" type="button" @click="openQueryTab(tab.connectionId, tab.database, `SELECT *\nFROM ${tableRef}\nLIMIT 100;`, tab.table)">
+      <button class="btn btn--ghost btn--sm" type="button" @click="openQueryTab(tab.connectionId, tab.database, firstRows(kind, tab.database!, tab.table!), tab.table)">
         <Icon name="code" :size="14" /> New query
       </button>
       <button class="btn btn--ghost btn--sm" type="button" @click="ask"><Icon name="sparkles" :size="14" /> Ask AI</button>

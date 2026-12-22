@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from "vue";
 import { api, type ConnectionColor, type Project } from "../lib/api.ts";
+import { defaultSchema } from "../lib/dialect.ts";
 import { errorText, loadDatabases, loadProjects, openProjectTab, state, toast } from "../lib/state.ts";
 import Icon from "./Icon.vue";
 import Modal from "./Modal.vue";
@@ -45,7 +46,7 @@ function add(id: string) {
   if (!conn) return;
   let alias = slug(conn.name);
   while (rows.value.some((r) => r.alias === alias)) alias += "_2";
-  rows.value.push({ connectionId: id, alias, database: conn.database ?? (conn.kind === "delta" ? "main" : "") });
+  rows.value.push({ connectionId: id, alias, database: conn.database ?? defaultSchema(conn.kind) ?? "" });
   if (conn.kind !== "azure-storage") void loadDatabases(id);
 }
 for (const r of rows.value) if (nameOf(r.connectionId)?.kind !== "azure-storage") void loadDatabases(r.connectionId);
@@ -130,6 +131,7 @@ async function save() {
               <span class="tag-dot" />
               <Icon v-if="nameOf(r.connectionId)?.kind === 'azure-storage'" name="cloud" :size="13" class="faint" />
               <Icon v-else-if="nameOf(r.connectionId)?.kind === 'delta'" name="layers" :size="13" class="faint" />
+              <Icon v-else-if="nameOf(r.connectionId)?.kind === 'fabric'" name="warehouse" :size="13" class="faint" />
               {{ nameOf(r.connectionId)?.name ?? "Missing connection" }}
             </span>
             <input v-model="r.alias" class="input input--sm mono" :aria-label="`Alias for ${nameOf(r.connectionId)?.name}`" spellcheck="false" :aria-invalid="duplicateAlias === r.alias" />
@@ -137,7 +139,7 @@ async function save() {
               <span class="faint small">Tables, no database</span>
             </template>
             <select v-else v-model="r.database" class="select select--sm" :aria-label="`Default database for ${nameOf(r.connectionId)?.name}`">
-              <option v-if="nameOf(r.connectionId)?.kind !== 'delta'" value="">None</option>
+              <option v-if="!defaultSchema(nameOf(r.connectionId)?.kind)" value="">None</option>
               <option v-if="r.database && !databasesOf(r.connectionId).includes(r.database)" :value="r.database">{{ r.database }}</option>
               <option v-for="d in databasesOf(r.connectionId)" :key="d" :value="d">{{ d }}</option>
             </select>
@@ -150,7 +152,7 @@ async function save() {
           <span class="sr-only">Add a connection</span>
           <select class="select select--sm" value="" @change="add(($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value = ''">
             <option value="" disabled>+ Add a saved connection…</option>
-            <option v-for="c in available" :key="c.id" :value="c.id">{{ c.name }}{{ c.kind === "azure-storage" ? " (Azure Storage)" : c.kind === "delta" ? " (Delta Lake)" : "" }}</option>
+            <option v-for="c in available" :key="c.id" :value="c.id">{{ c.name }}{{ c.kind === "azure-storage" ? " (Azure Storage)" : c.kind === "delta" ? " (Delta Lake)" : c.kind === "fabric" ? " (Fabric SQL)" : "" }}</option>
           </select>
         </label>
         <p v-else-if="!state.connections.length" class="muted small">Save a connection first, from the Connections side of the sidebar.</p>

@@ -2,7 +2,9 @@ import { Readable } from "node:stream";
 import { Hono, type Context } from "hono";
 import { agentQueries } from "./agent-queries.ts";
 import type { AzureStorageService } from "./azure.ts";
+import { TENANT } from "./azure-cli.ts";
 import type { SqlEngines } from "./engines.ts";
+import { FABRIC_HOST } from "./fabric.ts";
 import { log } from "./log.ts";
 import { DbError, errorBody, toDbError } from "./mysql.ts";
 import type { Store } from "./store.ts";
@@ -336,6 +338,43 @@ const DELTA_SCHEMES: Record<Exclude<DeltaStorage, "local">, RegExp> = {
   azure: /^(az|azure|abfss):\/\/[^/]+/i,
 };
 
+/** Reads the server from what Fabric's settings show as the SQL connection string: a bare host, or a whole string. */
+function fabricServer(text: string): { host: string; port?: number } {
+  const server = /(?:^|;)\s*(?:data source|server|address)\s*=\s*([^;]+)/i.exec(text)?.[1] ?? text;
+  const [host = "", port] = server.trim().replace(/^tcp:/i, "").replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "").split(/[,:]/);
+  return { host: host.trim().toLowerCase(), port: port ? Number(port) : undefined };
+}
+
+function parseFabricConnection(v: Record<string, unknown>): ConnectionInput {
+  const f = (v.fabric ?? {}) as Record<string, unknown>;
+  const text = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : undefined);
+  const { host, port = Number(v.port) || 1433 } = fabricServer(String(v.host ?? ""));
+  if (!host) throw new DbError("Enter the server: the SQL connection string from the endpoint's settings in Fabric.");
+  if (!FABRIC_HOST.test(host)) throw new DbError("That is not a Fabric SQL endpoint. Its name ends in .fabric.microsoft.com.");
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new DbError("The port must be a number from 1 to 65535.");
+  const database = text(f.database);
+  if (!database) throw new DbError("Enter the database: the name of the lakehouse or warehouse.");
+  const auth = f.auth === "servicePrincipal" ? "servicePrincipal" : "credentialChain";
+  const tenantId = text(f.tenantId);
+  const clientId = auth === "servicePrincipal" ? text(f.clientId) : undefined;
+  if (tenantId && !TENANT.test(tenantId)) throw new DbError("The tenant id is a GUID or a domain name.");
+  if (auth === "servicePrincipal" && (!tenantId || !clientId)) throw new DbError("A service principal needs its tenant id and client id.");
+  return {
+    kind: "fabric",
+    name: String(v.name ?? "").trim() || database,
+    host,
+    port,
+    user: "",
+    password: auth === "credentialChain" ? "" : v.password === undefined || v.password === null ? undefined : String(v.password),
+    color: COLORS.includes(v.color as ConnectionColor) ? (v.color as ConnectionColor) : "none",
+    readOnly: true,
+    assistant: v.assistant === undefined ? true : Boolean(v.assistant),
+    tags: parseTags(v.tags),
+    ssl: { enabled: true },
+    fabric: { database, auth, tenantId, clientId },
+  };
+}
+
 function parseDeltaConnection(v: Record<string, unknown>): ConnectionInput {
   const d = (v.delta ?? {}) as Record<string, unknown>;
   const text = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : undefined);
@@ -434,6 +473,7 @@ export function parseConnection(value: unknown): ConnectionInput {
   const v = (value ?? {}) as Record<string, unknown>;
   if (v.kind === "azure-storage") return parseAzureConnection(v);
   if (v.kind === "delta") return parseDeltaConnection(v);
+  if (v.kind === "fabric") return parseFabricConnection(v);
   const name = String(v.name ?? "").trim();
   const host = String(v.host ?? "").trim();
   const user = String(v.user ?? "").trim();
