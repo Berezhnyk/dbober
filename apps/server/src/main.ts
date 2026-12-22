@@ -26,7 +26,7 @@ import type { AppInfo } from "./types.ts";
 
 if (config.desktop) addLoginShellPath();
 
-const VERSION = "0.4.1";
+const VERSION = "0.4.2";
 
 // In the desktop app the key comes from the OS keychain through the shell; otherwise from
 // DBOBER_SECRET or the secret.key file in the data folder.
