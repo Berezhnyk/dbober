@@ -1,0 +1,62 @@
+name: Version
+
+# Raises the patch version after every merge into main, in a commit of its own. A merge that already
+# raised the version (a new minor or major version) is left alone.
+#
+# The commit is pushed with GITHUB_TOKEN, and GitHub starts no workflows for such a push. So the :edge
+# image is started by hand below. Do not put "[skip ci]" in the commit message: it would also stop the
+# release workflows when this commit is tagged.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Raise the patch version
+        id: bump
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Another merge can land in between: then start again from the new main.
+          for attempt in 1 2 3 4 5; do
+            git fetch --quiet origin main
+            git reset --quiet --hard origin/main
+            version=$(node apps/desktop/scripts/bump-version.mjs auto "$BEFORE" "$AFTER")
+            if [ -z "$version" ]; then
+              echo "::notice::This merge already has its own version, so there is nothing to raise."
+              exit 0
+            fi
+            git commit --quiet --all --message "Version $version"
+            if git push origin HEAD:main; then
+              echo "::notice::Version $version"
+              echo "version=$version" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep $((attempt * 2))
+          done
+          echo "::error::Could not push the new version to main."
+          exit 1
+
+      # Replaces the image build that the merge started, which has the version from before.
+      - name: Build the :edge image with the new version
+        if: steps.bump.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run release.yml --ref main

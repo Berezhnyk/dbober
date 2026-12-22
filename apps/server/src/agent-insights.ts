@@ -18,6 +18,9 @@ import { projectAccessHook } from "./assistant-access.ts";
 import type { PasswordAuth } from "./auth.ts";
 import { DbError, toDbError, type MySqlService } from "./mysql.ts";
 import { formatItem, KNOWLEDGE_KINDS, type KnowledgeService } from "./knowledge.ts";
+import { diffLines, withContext } from "./diff.ts";
+import { hitLine, isLargeModel, modelIndex, searchModel } from "./model-index.ts";
+import { editParts, ModelEditError, pickParts, type ModelChange } from "./model-parts.ts";
 import { conceptSummary } from "./ontology.ts";
 import { fillQueryParams, type ProjectService } from "./projects.ts";
 import { ReportSpecError } from "./reports.ts";
@@ -45,11 +48,12 @@ const BASE_PROMPT = `You are DBober's data analyst. You help people get insights
 
 How to work:
 - The semantic model is the agreed meaning of the data. Use its measures, metrics and glossary definitions instead of inventing your own (if "revenue" is SUM(total) on paid orders, use exactly that). Quote the measure or metric you used.
-- If you do not have the model in front of you, call get_semantic_model first.
+- If you do not have the model in front of you, call get_semantic_model first. A large model comes as an index: before you query an entity, read it with get_semantic_model and its name in parts (several at once is fine), and find entities with search_semantic_model when the index does not settle it. Never guess the columns or measures of an entity you have not read.
 - Entities say which connection alias and table they live on. For MySQL connections, write MySQL 8 SQL against those tables and run it with run_query. Read-only only: you cannot change data.
 - Delta Lake connections run DuckDB SQL (not MySQL): quote identifiers with double quotes, use date_trunc('month', ts), strftime(ts, '%Y-%m'), ILIKE, GROUP BY ALL. Tables are schema.table, where the schema is "main" unless the model says otherwise. Read the table as it was with FROM delta_scan('<path from describe_table>', version => 3).
 - Azure Storage connections (entities with source: azure) have no SQL. Query them with run_query using table, an optional OData filter, groupBy and measures instead of sql. DBober reads the matching entities (up to a scan limit) and aggregates them itself, so always narrow with a filter on PartitionKey or Timestamp when you can, and say so when a result is marked partial. You cannot join an Azure table with anything else in one query: run two queries and combine the answers yourself.
-- If a question needs a table or column the model does not describe, use list_tables and describe_table, answer carefully, and say the model does not cover it. Offer to extend the model with propose_model_change.
+- If a question needs a table or column the model does not describe, use list_tables and describe_table, answer carefully, and say the model does not cover it. Offer to extend the model with propose_model_edit.
+- To change the model, use propose_model_edit with only the entities, metrics, glossary terms or concepts that change. Read an entity first and send it whole: what you leave out of it is removed. Use propose_model_change only to write a first model or rewrite a small one.
 - Answer in business terms first (the number, the trend, what stands out), then show how you got it. Round sensibly and name units and time ranges.
 - When a result is worth seeing as a chart, pass visualize to run_query.
 - When the person wants something to keep, share or revisit, build a report with create_report: a standalone page of widgets that re-run their queries whenever it is opened. Good reports have 2-4 KPI widgets on top (width 3 each), then charts (width 6 or 12), then a detail table. Use params with {{name}} placeholders for things like date ranges, and give them sensible defaults. Every widget query must run on its own; create_report runs them all once and tells you which ones fail.
@@ -82,6 +86,29 @@ Azure Table queries use the same widgets, with a different query:
   groupBy entries are property names, or property:bucket (hour, day, week, month, year) for time buckets; the output column of "Timestamp:day" is "Timestamp_day". Measures: count, count_distinct, sum, avg, min, max (all but count need property). Without measures, the query lists entities (use select for the columns). {{param}} placeholders inside an OData filter become quoted OData literals (datetime'...' for date params), so do not quote them yourself.
 Chart kinds: line, bar, area, pie, donut. Formats: number, integer, currency, percent (0.25 = 25%), text, date. A text widget's {{column}} placeholders read the first row of its query. width is out of 12 (default 12).`;
 
+/** The most YAML one read of the model returns. */
+const MAX_PARTS_CHARS = 60_000;
+
+/** What an edit changes, for the approval card: a count and the changed lines of each item. */
+export function describeChanges(changes: ModelChange[], maxLines = 60): string {
+  const out: string[] = [];
+  const count = (text: string) => `${text.split("\n").length} line${text.includes("\n") ? "s" : ""}`;
+  let left = maxLines;
+  // Removals first: they are what a person must not miss.
+  const rank = { removed: 0, added: 1, changed: 2 };
+  for (const c of [...changes].sort((a, b) => rank[a.kind] - rank[b.kind])) {
+    const lines = c.kind !== "changed" ? [] : withContext(diffLines(c.before, c.after), 1);
+    const add = lines.filter((l) => l.kind === "add").length;
+    const del = lines.filter((l) => l.kind === "del").length;
+    const size = c.kind === "added" ? count(c.after) : c.kind === "removed" ? count(c.before) : `+${add} -${del}`;
+    out.push(`${c.kind[0]!.toUpperCase()}${c.kind.slice(1)} ${c.section === "model" ? "the model's " : `${c.section}.`}${c.name} (${size})`);
+    for (const l of lines.slice(0, Math.max(0, left))) out.push(l.kind === "gap" ? "  …" : `${l.kind === "add" ? "+" : l.kind === "del" ? "-" : " "} ${l.text}`);
+    if (lines.length > left) out.push(`  … ${lines.length - Math.max(0, left)} more changed or nearby lines`);
+    left -= lines.length;
+  }
+  return out.join("\n");
+}
+
 function projectOf(user: AgentUser): string {
   const id = user.projectId;
   if (typeof id !== "string") throw new DbError("This conversation is not attached to a project.");
@@ -96,17 +123,59 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
     return { text: `${e.code && e.code !== "error" ? `${e.code}: ` : ""}${e.message}`, isError: true };
   };
 
+  /** The version the assistant works with: the latest valid one, or the latest when none is. */
+  const currentVersion = (p: Project) => store.getModelVersion(p.id, undefined, true) ?? store.getModelVersion(p.id);
+
   const getModel = defineTool({
     name: "get_semantic_model",
     label: "Read the semantic model",
-    description: "The project's semantic model (YAML): entities, dimensions, measures, joins, metrics and glossary. The latest valid version unless a version number is given.",
+    description:
+      "The project's semantic model: entities, dimensions, measures, joins, metrics, glossary and concepts. Pass parts to read the full YAML of some of them. Without parts, a small model comes whole and a large one as an index. The latest valid version unless a version number is given.",
     readOnly: true,
-    parameters: Type.Object({ version: Type.Optional(Type.Number()) }),
-    execute: ({ version }, ctx) => {
+    maxResultChars: MAX_PARTS_CHARS + 2_000,
+    parameters: Type.Object({
+      parts: Type.Optional(
+        Type.Array(Type.String(), { description: 'Entity names, e.g. ["orders", "customers"]; other parts as "metrics.refund_rate", "concepts.Order"; or a whole section: "metrics", "glossary", "concepts".' }),
+      ),
+      version: Type.Optional(Type.Number()),
+    }),
+    execute: ({ parts, version }, ctx) => {
       const p = project(ctx.user);
-      const v = version != null ? store.getModelVersion(p.id, version) : (store.getModelVersion(p.id, undefined, true) ?? store.getModelVersion(p.id));
-      if (!v) return `Project "${p.name}" has no semantic model yet. Work from the schema (list_tables, describe_table) and suggest one with propose_model_change.`;
-      return `Semantic model of "${p.name}", version ${v.version}${v.valid ? "" : " (has errors)"}:\n\n${v.yaml}`;
+      const v = version != null ? store.getModelVersion(p.id, version) : currentVersion(p);
+      if (!v) {
+        return version != null
+          ? { text: `There is no version ${version} of the model.`, isError: true }
+          : `Project "${p.name}" has no semantic model yet. Work from the schema (list_tables, describe_table) and suggest one with propose_model_change.`;
+      }
+      const title = `Semantic model of "${p.name}", version ${v.version}${v.valid ? "" : " (has errors)"}`;
+      if (parts?.length) {
+        try {
+          const picked = pickParts(v.yaml, parts);
+          const missing = picked.missing.length ? `Not in the model: ${picked.missing.join(", ")}. Look with search_semantic_model.` : "";
+          if (!picked.yaml) return { text: missing, isError: true };
+          if (picked.yaml.length > MAX_PARTS_CHARS) return { text: `That is ${picked.yaml.length} characters of YAML, too much for one read. Ask for fewer parts.`, isError: true };
+          return `${title}, the parts you asked for:\n\n${picked.yaml}${missing ? `\n\n${missing}` : ""}`;
+        } catch (error) {
+          return fail(error);
+        }
+      }
+      const model = isLargeModel(v.yaml) ? parseModel(v.yaml, projects.specConnections(p)).model : null;
+      if (model) return `${title}. It is large, so this is its index; read what you need with parts.\n\n${modelIndex(model)}`;
+      return `${title}:\n\n${v.yaml}`;
+    },
+  });
+
+  const searchModelTool = defineTool({
+    name: "search_semantic_model",
+    label: "Search the semantic model",
+    description: "Find entities, metrics, glossary terms and concepts of the semantic model by words in their names, descriptions, columns, measures and synonyms. Returns references to read with get_semantic_model.",
+    readOnly: true,
+    parameters: Type.Object({ query: Type.String({ description: "Words to look for, e.g. 'invoice due date'." }) }),
+    execute: ({ query }, ctx) => {
+      const model = projects.latestModel(project(ctx.user));
+      if (!model) return "The project has no valid semantic model yet.";
+      const hits = searchModel(model, query, 20);
+      return hits.length ? hits.map(hitLine).join("\n") : "Nothing in the model matches. Try other words, or look at the tables with list_tables.";
     },
   });
 
@@ -248,40 +317,91 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
     },
   });
 
+  async function saveModel(p: Project, yaml: string, summary: string) {
+    const saved = await projects.saveModel(p, yaml, summary);
+    const errors = saved.problems.filter((x) => x.severity === "error");
+    return {
+      text: errors.length
+        ? `Saved as version ${saved.version}, but it has errors so conversations keep using the last valid version:\n${errors.map((e) => `- line ${e.line ?? "?"}: ${e.message}`).join("\n")}`
+        : `Saved as version ${saved.version}.`,
+      ui: [
+        ui.alert(errors.length ? "warning" : "success", errors.length ? `Version ${saved.version} saved with ${errors.length} error(s)` : `Semantic model version ${saved.version} saved`),
+        ui.actions([{ label: "Open the model", kind: "event", event: "open-model", payload: { projectId: p.id, version: saved.version } }]),
+      ],
+    };
+  }
+
   const proposeModel = defineTool({
     name: "propose_model_change",
     label: "Update the semantic model",
     description:
-      "Save a new version of the semantic model. Send the complete YAML (not a patch) and a one-line summary of what changed. The person reviews and may edit the YAML before it is saved; older versions are kept.",
+      "Write a first semantic model, or rewrite a small one. Send the complete YAML (to change parts, use propose_model_edit) and a one-line summary of what changed. The person reviews and may edit the YAML before it is saved; older versions are kept.",
     sequential: true,
     parameters: Type.Object({
       yaml: Type.String({ description: "The complete new model." }),
       summary: Type.String({ description: "What changed, in one line. Saved as the version note." }),
     }),
     approval: ({ summary }) => ({ title: "Save a new semantic model version", description: summary, risk: "low", edit: [{ name: "yaml", label: "Model (YAML)" }] }),
-    execute: async ({ yaml, summary }, ctx) => {
+    execute: ({ yaml, summary }, ctx) => saveModel(project(ctx.user), yaml, summary),
+  });
+
+  /** The model with an edit applied, on the version the assistant reads from. */
+  const applyEdit = (p: Project, args: { yaml?: string; remove?: string[] }) => editParts(currentVersion(p)?.yaml ?? "version: 1\n", args.yaml ?? "", args.remove);
+
+  const proposeEdit = defineTool({
+    name: "propose_model_edit",
+    label: "Change parts of the semantic model",
+    description:
+      "Change some entities, metrics, glossary terms or concepts of the semantic model and leave the rest as it is. Send only those, each one complete: an item replaces the one with the same name, or is added. The person reviews the differences and may edit the YAML before a new version is saved; older versions are kept.",
+    sequential: true,
+    parameters: Type.Object({
+      yaml: Type.Optional(
+        Type.String({ description: "A partial model with the items that change, e.g. entities: {orders: ...} as block YAML, or metrics: with a list. Each item complete. The model's name and description may be given too." }),
+      ),
+      remove: Type.Optional(Type.Array(Type.String(), { description: 'Items to remove, e.g. ["entities.old_orders", "metrics.refund_rate"]. To rename one, remove the old name and send it under the new one.' })),
+      summary: Type.String({ description: "What changed, in one line. Saved as the version note." }),
+    }),
+    approval: (args, ctx) => {
+      let diff = "";
+      try {
+        diff = describeChanges(applyEdit(project(ctx.user), args).changes);
+      } catch {
+        /* the check before this one reports it */
+      }
+      return { title: "Save a new semantic model version", description: `${args.summary}${diff ? `\n\n${diff}` : ""}`, risk: "low", ...(args.yaml ? { edit: [{ name: "yaml", label: "Changed parts (YAML)" }] } : {}) };
+    },
+    execute: async (args, ctx) => {
       const p = project(ctx.user);
-      const saved = await projects.saveModel(p, yaml, summary);
-      const errors = saved.problems.filter((x) => x.severity === "error");
-      return {
-        text: errors.length
-          ? `Saved as version ${saved.version}, but it has errors so conversations keep using the last valid version:\n${errors.map((e) => `- line ${e.line ?? "?"}: ${e.message}`).join("\n")}`
-          : `Saved as version ${saved.version}.`,
-        ui: [
-          ui.alert(errors.length ? "warning" : "success", errors.length ? `Version ${saved.version} saved with ${errors.length} error(s)` : `Semantic model version ${saved.version} saved`),
-          ui.actions([{ label: "Open the model", kind: "event", event: "open-model", payload: { projectId: p.id, version: saved.version } }]),
-        ],
-      };
+      try {
+        const { yaml, changes } = applyEdit(p, args);
+        if (!changes.length) return { text: "Nothing to save: the model already says this.", isError: true };
+        return await saveModel(p, yaml, args.summary);
+      } catch (error) {
+        return fail(error);
+      }
     },
   });
 
   /** Model changes with YAML or structure errors go back to the model before anyone is asked. */
   const modelGuard: Hook = {
     name: "semantic-model-check",
-    tools: ["propose_model_change"],
-    preToolUse: ({ args, ctx }) => {
+    tools: ["propose_model_change", "propose_model_edit"],
+    preToolUse: ({ tool, args, ctx }) => {
       const p = store.getProject(String(ctx.user.projectId));
-      const { problems } = parseModel(String(args.yaml ?? ""), p ? projects.specConnections(p) : undefined);
+      let yaml = String(args.yaml ?? "");
+      if (tool.name === "propose_model_edit" && p) {
+        try {
+          const edit = applyEdit(p, args as { yaml?: string; remove?: string[] });
+          if (!edit.changes.length) return { decision: "deny", reason: "This changes nothing: the model already says it." };
+          yaml = edit.yaml;
+        } catch (error) {
+          if (error instanceof ModelEditError) return { decision: "deny", reason: error.message };
+          throw error;
+        }
+      } else if (p && isLargeModel(currentVersion(p)?.yaml ?? "")) {
+        return { decision: "deny", reason: "This model is too large to rewrite whole. Send only the parts that change with propose_model_edit." };
+      }
+      const { problems } = parseModel(yaml, p ? projects.specConnections(p) : undefined);
       if (hasErrors(problems)) {
         return {
           decision: "deny",
@@ -537,6 +657,7 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
   return {
     tools: [
       getModel,
+      searchModelTool,
       getOntology,
       searchKnowledge,
       getKnowledge,
@@ -545,6 +666,7 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
       describeTable,
       runQuery,
       proposeModel,
+      proposeEdit,
       proposeKnowledge,
       saveVerifiedQuery,
       createReport,
@@ -568,8 +690,10 @@ export function insightsPrompt(store: Store, projectId: string, projects?: Proje
   let modelText = "This project has no valid semantic model yet. Work from the schema and suggest a model with propose_model_change.";
   if (model) {
     const parsed = parseModel(model.yaml, projects?.specConnections(p)).model;
-    modelText = `Semantic model, version ${model.version}${parsed ? `\n${modelSummary(parsed)}` : ""}\n\n\`\`\`yaml\n${model.yaml}\n\`\`\``;
-    if (parsed?.concepts.length) modelText += `\n\nConcepts:\n${conceptSummary(parsed.concepts)}`;
+    if (parsed && isLargeModel(model.yaml))
+      modelText = `Semantic model, version ${model.version}. It is large, so this is its index. Read the entities a question needs with get_semantic_model (parts) before you query them.\n\n${modelIndex(parsed)}`;
+    else modelText = `Semantic model, version ${model.version}${parsed ? `\n${modelSummary(parsed)}` : ""}\n\n\`\`\`yaml\n${model.yaml}\n\`\`\``;
+    if (parsed?.concepts.length && !isLargeModel(model.yaml)) modelText += `\n\nConcepts:\n${conceptSummary(parsed.concepts)}`;
   }
   const pinned = knowledge?.pinned(p) ?? [];
   if (pinned.length) modelText += `\n\nPinned knowledge (always applies):\n${pinned.map((i) => `- ${formatItem(i)}`).join("\n")}`;
@@ -602,7 +726,12 @@ export function createInsightsAgent(deps: InsightsDeps) {
     userPromptSubmit: ({ prompt, ctx }) => {
       const project = store.getProject(String(ctx.user.projectId ?? ""));
       if (!project) return;
-      const context = deps.knowledge.contextFor(project, prompt);
+      const parts = [deps.knowledge.contextFor(project, prompt)];
+      // With a large model the assistant only has the index: point it at the likely entities.
+      const model = isLargeModel(store.getModelVersion(project.id, undefined, true)?.yaml ?? "") ? deps.projects.latestModel(project) : null;
+      const hits = model ? searchModel(model, prompt, 6) : [];
+      if (hits.length) parts.push(`Parts of the semantic model that may match this question (read the ones you need with get_semantic_model):\n${hits.map(hitLine).join("\n")}`);
+      const context = parts.filter(Boolean).join("\n\n");
       return context ? { context } : undefined;
     },
   };

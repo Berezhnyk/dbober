@@ -264,6 +264,12 @@ async function remove(id: string) {
 .chat__main :deep(.kl-chat) {
   --kl-content-width: 820px;
 }
+/* Approval cards show the changed lines of a model edit, so keep their indentation. */
+.chat__main :deep(.kl-approval__desc) {
+  max-height: 320px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .chat__notice {
   margin: var(--space-3) var(--space-3) 0;
   align-items: center;

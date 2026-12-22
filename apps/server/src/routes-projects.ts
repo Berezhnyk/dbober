@@ -4,7 +4,7 @@ import type { KnowledgeService } from "./knowledge.ts";
 import { fillQueryParams, type ProjectService } from "./projects.ts";
 import { ReportSpecError } from "./reports.ts";
 import type { Store } from "./store.ts";
-import type { ReportParam, ReportQuery, ReportSpec } from "./types.ts";
+import type { DraftTable, ReportParam, ReportQuery, ReportSpec } from "./types.ts";
 
 /** Projects, semantic model versions and reports. Mounted under /api. */
 export function createProjectsApi({ store, projects, knowledge }: { store: Store; projects: ProjectService; knowledge: KnowledgeService }) {
@@ -74,7 +74,19 @@ export function createProjectsApi({ store, projects, knowledge }: { store: Store
     return c.json({ problems });
   });
 
-  api.post("/projects/:id/model/draft", async (c) => c.json({ yaml: await projects.draft(projects.project(c.req.param("id"))) }));
+  /** The tables a draft can describe, marking those the given YAML already has. */
+  api.post("/projects/:id/model/draft-tables", async (c) => {
+    const { yaml } = (await c.req.json().catch(() => ({}))) as { yaml?: string };
+    return c.json(await projects.draftTables(projects.project(c.req.param("id")), String(yaml ?? "")));
+  });
+
+  /** Drafts entities for the picked tables (all without `tables`), added to `yaml` when given. Saves nothing. */
+  api.post("/projects/:id/model/draft", async (c) => {
+    const project = projects.project(c.req.param("id"));
+    const { tables, yaml } = (await c.req.json().catch(() => ({}))) as { tables?: DraftTable[]; yaml?: string };
+    if (tables !== undefined && !Array.isArray(tables)) throw new DbError("tables must be a list.", { status: 400 });
+    return c.json({ yaml: await projects.draft(project, { tables, yaml }) });
+  });
 
   /** Adds concepts for the entities of the given YAML that no concept covers yet. Saves nothing. */
   api.post("/projects/:id/model/draft-concepts", async (c) => {

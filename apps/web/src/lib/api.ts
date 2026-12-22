@@ -11,6 +11,8 @@ import type {
   ConnectionTestResult,
   ConversationMeta,
   DeltaHistory,
+  DraftSource,
+  DraftTable,
   ModelProblem,
   ModelVersion,
   ModelVersionSummary,
@@ -191,7 +193,8 @@ export const api = {
     modelVersions: (id: string) => request<ModelVersionSummary[]>("GET", `/projects/${enc(id)}/model/versions`),
     saveModel: (id: string, yaml: string, message: string) => request<ModelVersion>("POST", `/projects/${enc(id)}/model`, { yaml, message }),
     validateModel: (id: string, yaml: string, live = true) => request<{ problems: ModelProblem[] }>("POST", `/projects/${enc(id)}/model/validate`, { yaml, live }),
-    draftModel: (id: string) => request<{ yaml: string }>("POST", `/projects/${enc(id)}/model/draft`),
+    draftTables: (id: string, yaml: string) => request<DraftSource[]>("POST", `/projects/${enc(id)}/model/draft-tables`, { yaml }),
+    draftModel: (id: string, options: { tables?: DraftTable[]; yaml?: string }) => request<{ yaml: string }>("POST", `/projects/${enc(id)}/model/draft`, options),
     draftConcepts: (id: string, yaml: string) => request<{ yaml: string }>("POST", `/projects/${enc(id)}/model/draft-concepts`, { yaml }),
     conversations: (id: string) => request<ConversationMeta[]>("GET", `/projects/${enc(id)}/conversations`),
     /** Runs a widget query (SQL or an Azure table query); {{params}} are filled with their defaults on the server. */

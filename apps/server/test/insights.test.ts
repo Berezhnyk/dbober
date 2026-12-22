@@ -78,6 +78,53 @@ describe("insights tools", { skip: match ? false : "set DBOBER_TEST_MYSQL=user:p
     assert.match(text(saved), /version 2/);
   });
 
+  test("the assistant changes one part of the model and leaves the rest", async () => {
+    const guard = hooks.find((h) => h.name === "semantic-model-check")!;
+    const check = (args: object) => guard.preToolUse!({ tool: tool("propose_model_edit"), args, toolCallId: "3", ctx } as never) as { decision: string; reason: string } | undefined;
+    assert.match(check({ yaml: "entities:\n  x:\n    connection: nope\n    table: t", summary: "x" })!.reason, /not a connection of this project/);
+    assert.match(check({ remove: ["orders"], summary: "x" })!.reason, /Entity "orders" is not defined/);
+    assert.match(check({ remove: ["entities.unicorn"], summary: "x" })!.reason, /unicorn/);
+    const args = { yaml: "metrics:\n  - { name: refund_rate, sql: AVG(status = 'refunded'), format: percent }", summary: "simpler refund rate" };
+    assert.equal(check(args), undefined);
+    const approval = await (tool("propose_model_edit").approval as (a: unknown, c: unknown) => Promise<{ description: string }>)(args, ctx);
+    assert.match(approval.description, /^simpler refund rate\n\nChanged metrics\.refund_rate \(\+1 -1\)/);
+    assert.match(text(await tool("propose_model_edit").execute(args, ctx)), /version 3/);
+    assert.equal(store.getModelVersion(project.id)!.yaml.split("\n").length, demo("shop-model.yaml").split("\n").length);
+
+    const read = text(await tool("get_semantic_model").execute({ parts: ["metrics.refund_rate", "customers"] }, ctx));
+    assert.match(read, /AVG\(status/);
+    assert.match(read, /^ {2}customers:$/m);
+    assert.doesNotMatch(read, /average_order_value/);
+    assert.match(text(await tool("search_semantic_model").execute({ query: "shopper country" }, ctx)), /entities\.customers/);
+  });
+
+  test("a large model reaches the assistant as an index and can't be rewritten whole", async () => {
+    const big = store.createProject({ name: "Big", connections: project.connections });
+    const extra = Array.from({ length: 300 }, (_, i) => `  copy_${i}:\n    connection: shop\n    table: orders\n    description: Copy ${i}\n    dimensions:\n      - { name: hidden_${i}, column: status }\n`).join("");
+    await projects.saveModel(big, `version: 1\nentities:\n${extra}`, "big");
+    const { prompt } = insightsPrompt(store, big.id, projects, knowledge);
+    assert.match(prompt, /- copy_299 \(shop: orders\): Copy 299/);
+    assert.doesNotMatch(prompt, /hidden_299/);
+    const bigCtx = { ...ctx, user: { ...agentUser, projectId: big.id } } as unknown as ToolContext;
+    assert.match(text(await tool("get_semantic_model").execute({}, bigCtx)), /this is its index/);
+    assert.match(text(await tool("get_semantic_model").execute({ parts: ["copy_299"] }, bigCtx)), /hidden_299/);
+    const guard = hooks.find((h) => h.name === "semantic-model-check")!;
+    const denied = (await guard.preToolUse!({ tool: tool("propose_model_change"), args: { yaml: "version: 1\nentities: {}" }, toolCallId: "4", ctx: bigCtx } as never)) as { reason: string };
+    assert.match(denied.reason, /propose_model_edit/);
+  });
+
+  test("a draft describes the picked tables and can be added to the model", async () => {
+    const [source] = await projects.draftTables(project, demo("shop-model.yaml"));
+    assert.equal(source!.tables.find((t) => t.name === "orders")!.entity, "orders");
+    assert.equal(source!.tables.find((t) => t.name === "reviews")!.entity, null);
+    const base = "version: 1\n# mine\nentities:\n  clients:\n    connection: shop\n    table: customers\n";
+    const yaml = await projects.draft(project, { tables: [{ connection: "shop", database: "shop", table: "orders" }], yaml: base });
+    assert.ok(yaml.startsWith(base), yaml);
+    assert.match(yaml, /entity: clients, on: orders\.customer_id = clients\.id/);
+    assert.deepEqual((await projects.validate(project, yaml)).problems.filter((p) => p.severity === "error"), []);
+    await assert.rejects(projects.draft(project, { tables: [] }), /at least one/);
+  });
+
   const knowledgeIds = new Map<string, string>();
 
   test("the demo knowledge is valid and the assistant can find, read and add to it", async () => {

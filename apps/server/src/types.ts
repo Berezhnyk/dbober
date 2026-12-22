@@ -525,6 +525,25 @@ export interface ModelProblem {
   column?: number;
 }
 
+/** A table picked for a model draft. */
+export interface DraftTable {
+  /** Project alias. */
+  connection: string;
+  /** Null for Azure tables. */
+  database: string | null;
+  table: string;
+}
+
+/** The tables of one project connection a draft can describe. */
+export interface DraftSource {
+  connection: string;
+  kind: ConnectionKind;
+  /** `entity`: the entity of the current model that already uses the table. */
+  tables: { name: string; database: string | null; rows: number | null; entity: string | null }[];
+  /** Why the tables could not be listed. */
+  error?: string;
+}
+
 export interface ModelVersionSummary {
   version: number;
   message: string;

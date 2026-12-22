@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { api, type AzureKind, type Connection, type TableSummary } from "../lib/api.ts";
 import type { IconName } from "../lib/icons.ts";
 import {
@@ -32,23 +32,16 @@ function isOpen(key: string) {
   return state.expanded.has(key);
 }
 
-async function toggleConnection(c: Connection) {
+function toggleConnection(c: Connection) {
   const key = `c:${c.id}`;
   if (state.expanded.has(key)) state.expanded.delete(key);
-  else {
-    state.expanded.add(key);
-    if (c.kind === "azure-storage") await loadAzure(c.id);
-    else await loadDatabases(c.id);
-  }
+  else state.expanded.add(key);
 }
 
-async function toggleDatabase(c: Connection, db: string) {
+function toggleDatabase(c: Connection, db: string) {
   const key = `d:${c.id}:${db}`;
   if (state.expanded.has(key)) state.expanded.delete(key);
-  else {
-    state.expanded.add(key);
-    await loadTables(c.id, db);
-  }
+  else state.expanded.add(key);
 }
 
 // Tag groups ------------------------------------------------------------------------
@@ -118,14 +111,32 @@ function tagMenu(event: MouseEvent, g: TagGroup) {
   ]);
 }
 
-// Open nodes load their children on start.
-for (const key of state.expanded) {
-  const [kind, id, ...rest] = key.split(":");
-  const azure = state.connections.find((c) => c.id === id)?.kind === "azure-storage";
-  if (kind === "c" && id && azure) void loadAzure(id);
-  else if (kind === "c" && id) void loadDatabases(id);
-  if (kind === "d" && id) void loadTables(id, rest.join(":"));
-}
+// Every open node loads its children as soon as it opens, whoever opened it: a click, the last session, or a
+// connection that was just added or restored.
+const openNodes = computed(() => {
+  const byId = new Map(state.connections.map((c) => [c.id, c]));
+  return [...state.expanded].flatMap((key) => {
+    const [kind, id = "", ...rest] = key.split(":");
+    const connection = byId.get(id);
+    return connection && (kind === "c" || kind === "d") ? [{ key, kind, connection, database: rest.join(":") }] : [];
+  });
+});
+
+let loadedNodes = new Set<string>();
+watch(
+  openNodes,
+  (nodes) => {
+    const before = loadedNodes;
+    loadedNodes = new Set(nodes.map((n) => n.key));
+    for (const { key, kind, connection, database } of nodes) {
+      if (before.has(key)) continue;
+      if (kind === "d") void loadTables(connection.id, database);
+      else if (connection.kind === "azure-storage") void loadAzure(connection.id);
+      else void loadDatabases(connection.id);
+    }
+  },
+  { immediate: true },
+);
 
 // Azure Storage ---------------------------------------------------------------------
 
