@@ -61,7 +61,7 @@ const loadedCount = computed(() => page.value?.rows.length ?? 0);
 const dirty = computed(() => Object.keys(edits).length > 0 || newRows.value.length > 0 || deleted.size > 0);
 const changeCount = computed(() => new Set(Object.keys(edits).map((k) => k.split(":")[0])).size + newRows.value.length + deleted.size);
 
-/** The total when a page came without one: counted after its rows show, and kept while paging. */
+/** The total when a page came without one: counted after its rows show, and kept while paging and sorting. */
 const counted = ref<{ key: string; total: number | null } | null>(null);
 const counting = ref(false);
 let count: AbortController | undefined;
@@ -88,7 +88,7 @@ function stopCounting() {
 onBeforeUnmount(stopCounting);
 
 let loads = 0;
-async function load(options: { paging?: boolean } = {}) {
+async function load(options: { keepTotal?: boolean } = {}) {
   const mine = ++loads;
   loading.value = true;
   error.value = null;
@@ -101,8 +101,8 @@ async function load(options: { paging?: boolean } = {}) {
     asOf: props.tab.asOf,
   };
   const key = JSON.stringify([props.tab.connectionId, props.tab.database, props.tab.table, query.filters, query.asOf]);
-  // Paging keeps the total, and a count still under way; anything else counts again.
-  if (!options.paging) {
+  // Paging and sorting keep the total, and a count still under way; anything else counts again.
+  if (!options.keepTotal) {
     stopCounting();
     counted.value = null;
   }
@@ -136,13 +136,13 @@ function onSort(column: string) {
   if (!guard()) return;
   sort.value = sort.value?.column !== column ? { column, dir: "asc" } : sort.value.dir === "asc" ? { column, dir: "desc" } : null;
   offset.value = 0;
-  void load();
+  void load({ keepTotal: true });
 }
 
 function go(to: number) {
   if (!guard()) return;
   offset.value = Math.max(0, to);
-  void load({ paging: true });
+  void load({ keepTotal: true });
 }
 
 function applyFilters() {
