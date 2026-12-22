@@ -634,7 +634,7 @@ async function save() {
       </template>
       <div class="row">
         <label class="field grow">
-          <span>Colour tag</span>
+          <span>Colour</span>
           <select v-model="form.color" class="select">
             <option v-for="o in COLORS" :key="o.value" :value="o.value">{{ o.label }}</option>
           </select>

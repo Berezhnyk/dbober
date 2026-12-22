@@ -2,7 +2,7 @@
 
 A lightweight web client for MySQL, Azure Storage and Delta Lake, with an AI assistant built in.
 
-- **Connections**: save as many MySQL servers, Azure Storage accounts and Delta lakes as you like. Passwords are encrypted on the server (AES-256-GCM) and never sent back to the browser or the assistant. Colour-tag them, group them in the sidebar by tags of your own (`production`, `client A`, ...), and mark production as read-only.
+- **Connections**: save as many MySQL servers, Azure Storage accounts and Delta lakes as you like. Passwords are encrypted on the server (AES-256-GCM) and never sent back to the browser or the assistant. Give them a colour, group them in the sidebar by tags of your own (`production`, `client A`, ...), and mark production as read-only.
 - **Browse and edit**: a schema tree, a fast data grid with filters, sorting and paging, inline editing, and structure editing (columns, indexes, foreign keys, create/rename/drop) that always shows the SQL before it runs.
 - **Query**: a CodeMirror editor with MySQL highlighting and schema autocomplete, multiple result sets, cancel, history, saved queries, CSV/JSON export.
 - **Relations**: an ER diagram of each database from its foreign keys, with focus on one table and its neighbours.

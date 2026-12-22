@@ -10,6 +10,10 @@
   - The assistant changes single entities, metrics, terms or concepts (`propose_model_edit`) instead of sending the whole YAML again. The approval card shows the changed lines, and every other line stays as it was.
   - **Draft from schema** lets you pick the tables, can add them to the model you have, and writes one line per column.
 
+### Changed
+
+- The connection and project dialogs call the colour setting **Colour** instead of "Colour tag", so it isn't mixed up with **Tags**, which group connections in the sidebar.
+
 ### Fixed
 
 - The assistant only saw the first 24,000 characters when it read a longer semantic model again.
