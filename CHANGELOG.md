@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The connection and project dialogs call the colour setting **Colour** instead of "Colour tag", so it isn't mixed up with **Tags**, which group connections in the sidebar.
+
 ## 0.4.2
 
 ### Added
