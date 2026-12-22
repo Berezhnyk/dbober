@@ -5,6 +5,17 @@
 ### Added
 
 - **Group connections by tags.** Give a connection one or more tags (such as `production`, `staging` or a client's name) in its dialog, and the sidebar groups connections under their tags, A to Z, with **Untagged** last. A connection with several tags shows in each group. Groups fold away and stay folded; a group's **+** adds a connection that starts with its tag. Tags travel in backups and the assistant sees them in its connection list.
+- **Large semantic models.** The model stays one versioned YAML, and you and the assistant work on parts of it:
+  - The model editor has an **Outline** of entities, metrics, terms and concepts with problem counts and a filter (by name or column). Picking one opens just its YAML. **Find** (Cmd/Ctrl+F) searches the text.
+  - Conversations get an index of a large model instead of all of it, and the assistant reads the entities a question needs (`get_semantic_model` with parts, `search_semantic_model`). Small models are sent whole, as before.
+  - The assistant changes single entities, metrics, terms or concepts (`propose_model_edit`) instead of sending the whole YAML again. The approval card shows the changed lines, and every other line stays as it was.
+  - **Draft from schema** lets you pick the tables, can add them to the model you have, and writes one line per column.
+
+### Fixed
+
+- The assistant only saw the first 24,000 characters when it read a longer semantic model again.
+- Comparing two versions of a model with thousands of lines could take hundreds of megabytes of memory.
+- **Check against data** right after typing could lose its result to the check that runs while you type.
 
 ## 0.4.1
 

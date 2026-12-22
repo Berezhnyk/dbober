@@ -123,9 +123,11 @@ glossary:
   - { term: active customer, definition: Ordered in the last 90 days }
 ```
 
-The full sample is [demo/projects/shop-model.yaml](demo/projects/shop-model.yaml). **Draft from schema** writes a first version from the project's tables, columns and foreign keys.
+The full sample is [demo/projects/shop-model.yaml](demo/projects/shop-model.yaml). **Draft from schema** writes entities from the tables you pick, with their columns and foreign keys: a first model, or more entities for the one you have.
 
 - The editor checks the YAML as you type (structure, unknown aliases, duplicate names, joins to missing entities) and **Check against data** also verifies tables and columns on the live schema (for Azure tables, against a sample of entities). Problems are marked on their lines.
+- **Outline** lists the model's entities, metrics, terms and concepts with their problem counts, and filters them by name or column. Pick one to edit just its YAML; **Whole model** goes back. **Find** (Cmd/Ctrl+F) searches the text.
+- **Large models** (over about 24,000 characters) stay one YAML, but the assistant gets an index of them: a line per entity, plus the metrics, glossary and concepts. It reads the entities a question needs, and each question points it at likely ones. The index and its search work from names and descriptions, so a clear one-line `description` per entity matters.
 - **Every save is a new version** with an optional note; nothing is overwritten. Open an older version to see its changes against the editor, or restore it (which saves it as a new version).
 - A version with errors can still be saved as a draft, but conversations keep using the **latest valid** version. Each conversation remembers the version it started with.
 
@@ -299,11 +301,12 @@ Project conversations use a second agent, mounted at `/api/insights`, whose tool
 
 | Tool | Approval |
 | --- | --- |
-| `get_semantic_model`, `list_project_connections`, `list_tables`, `describe_table` | No |
+| `get_semantic_model` (all of it, or some parts), `search_semantic_model`, `list_project_connections`, `list_tables`, `describe_table` | No |
 | `run_query`: one read-only statement on a project connection, optionally drawn as a chart | No |
 | `create_report`, `update_report`: run every widget query once, then save (a new version for updates) | No; refused with the failing widgets when a query does not run |
 | `list_reports`, `get_report` | No |
-| `propose_model_change`: saves a new semantic model version | Always, with the YAML editable on the card; refused before you are asked when the YAML has errors |
+| `propose_model_edit`: changes some entities, metrics, terms or concepts and saves a new version | Always: the card shows the changed lines, and the changed parts are editable; refused before you are asked when the result has errors |
+| `propose_model_change`: saves a whole new model (a first one, or a small one rewritten) | Always, with the YAML editable on the card; refused before you are asked when the YAML has errors |
 
 ## Development
 

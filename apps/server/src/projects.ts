@@ -1,12 +1,13 @@
 import { aggregate, describeAzureQuery, fillODataParams, neededProperties } from "./azure-aggregate.ts";
 import type { AzureStorageService } from "./azure.ts";
+import { editParts } from "./model-parts.ts";
 import { DbError, type MySqlService } from "./mysql.ts";
 import { fillParams, normalizeSpec, type SpecConnection, type SqlDialect } from "./reports.ts";
 import { draftConcepts, enumValues } from "./ontology.ts";
 import { checkAgainstSchema, draftModel, parseModel, splitTable, type AzureTableSample, type SemanticModel } from "./semantic.ts";
 import { isReadOnly, splitStatements } from "./sql.ts";
 import type { Store } from "./store.ts";
-import type { ConnectionKind, ModelProblem, ModelVersion, Project, ProjectConnection, ProjectInput, ReportQuery, ReportSpec, WidgetData } from "./types.ts";
+import type { ConnectionKind, DraftSource, DraftTable, ModelProblem, ModelVersion, Project, ProjectConnection, ProjectInput, ReportQuery, ReportSpec, WidgetData } from "./types.ts";
 
 /** Entities read at most for one Azure aggregation. */
 const DEFAULT_AZURE_SCAN_LIMIT = 50_000;
@@ -231,25 +232,87 @@ export class ProjectService {
     }
   }
 
-  /** A first model built from the tables of the project's connections (Azure tables from a sample of entities). */
-  async draft(project: Project): Promise<string> {
+  /** The databases a draft describes on a connection: a Delta Lake's schemas are its top folders. */
+  private async draftDatabases(pc: ProjectConnection): Promise<string[]> {
+    if (this.kindOf(pc) === "delta") return this.db.databases(pc.connectionId);
+    return pc.database ? [pc.database] : [];
+  }
+
+  /** The tables a draft can describe, per connection, and the entities of `yaml` that already use them. */
+  async draftTables(project: Project, yaml = ""): Promise<DraftSource[]> {
+    const entities = Object.entries(parseModel(yaml, this.specConnections(project)).model?.entities ?? {});
+    return Promise.all(
+      project.connections.map(async (pc): Promise<DraftSource> => {
+        const kind = this.kindOf(pc);
+        const mine = entities.filter(([, e]) => e.connection === pc.alias);
+        try {
+          if (kind === "azure-storage") {
+            const tables = await this.azure.listTables(pc.connectionId);
+            return { connection: pc.alias, kind, tables: tables.map((name) => ({ name, database: null, rows: null, entity: mine.find(([, e]) => e.table === name)?.[0] ?? null })) };
+          }
+          const databases = await this.draftDatabases(pc);
+          if (!databases.length) return { connection: pc.alias, kind, tables: [], error: "Pick a default database for this connection in the project first." };
+          const lists = await Promise.all(databases.map(async (database) => ({ database, tables: await this.db.tables(pc.connectionId, database) })));
+          return {
+            connection: pc.alias,
+            kind,
+            tables: lists.flatMap(({ database, tables }) =>
+              tables.map((t) => ({
+                name: t.name,
+                database,
+                rows: t.rows ?? null,
+                entity:
+                  mine.find(([, e]) => {
+                    const at = splitTable(e.table, pc.database);
+                    return at.table.toLowerCase() === t.name.toLowerCase() && at.database?.toLowerCase() === database.toLowerCase();
+                  })?.[0] ?? null,
+              })),
+            ),
+          };
+        } catch (error) {
+          return { connection: pc.alias, kind, tables: [], error: (error as Error).message };
+        }
+      }),
+    );
+  }
+
+  /**
+   * A model built from the tables of the project's connections (Azure tables from a sample of
+   * entities): all of them, or the picked ones. With `yaml`, the new entities are added to it.
+   */
+  async draft(project: Project, options: { tables?: DraftTable[]; yaml?: string } = {}): Promise<string> {
+    const { tables, yaml } = options;
+    if (tables && !tables.length) throw new DbError("Pick at least one table.", { status: 400 });
+    const wanted = (pc: ProjectConnection, database: string | null) => tables?.filter((t) => t.connection === pc.alias && (t.database ?? null) === database).map((t) => t.table);
+    let existing: { model: SemanticModel; connections: ProjectConnection[] } | undefined;
+    if (yaml?.trim()) {
+      const { model, problems } = parseModel(yaml, this.specConnections(project));
+      if (!model) throw new DbError(`Fix the model first: ${problems.find((p) => p.severity === "error")?.message ?? "it could not be read"}`, { status: 400 });
+      existing = { model, connections: project.connections };
+    }
     const sources = [];
     const azureTables: AzureTableSample[] = [];
     for (const pc of project.connections) {
+      if (tables && !tables.some((t) => t.connection === pc.alias)) continue;
       if (this.kindOf(pc) === "azure-storage") {
-        for (const table of await this.azure.listTables(pc.connectionId)) {
+        for (const table of wanted(pc, null) ?? (await this.azure.listTables(pc.connectionId))) {
           const sample = await this.sampleAzure(pc.connectionId, table);
           if (sample) azureTables.push({ connection: pc, table, properties: [...sample.types].map(([name, type]) => ({ name, type })) });
         }
         continue;
       }
-      // A Delta Lake's schemas are its top folders: describe them all.
-      const databases = this.kindOf(pc) === "delta" ? await this.db.databases(pc.connectionId) : pc.database ? [pc.database] : [];
+      const databases = await this.draftDatabases(pc);
       if (!databases.length) throw new DbError(`Pick a default database for "${pc.alias}" first, so DBober knows which tables to describe.`, { status: 400 });
-      for (const database of databases) sources.push({ connection: pc, relations: await this.db.relations(pc.connectionId, database) });
+      for (const database of databases) {
+        const only = wanted(pc, database);
+        if (only && !only.length) continue;
+        sources.push({ connection: pc, relations: await this.db.relations(pc.connectionId, database), ...(only ? { only: new Set(only) } : {}) });
+      }
     }
-    if (!sources.length && !azureTables.length) throw new DbError("Add a connection with tables to the project first.", { status: 400 });
-    return draftModel(project.name, sources, azureTables);
+    if (!sources.length && !azureTables.length) throw new DbError(tables ? "None of these tables were found." : "Add a connection with tables to the project first.", { status: 400 });
+    const draft = draftModel(project.name, sources, azureTables, existing);
+    if (!existing) return draft;
+    return editParts(yaml!, draft).yaml;
   }
 }
 

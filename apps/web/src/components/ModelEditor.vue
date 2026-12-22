@@ -3,8 +3,11 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { api, type ModelProblem, type ModelVersion, type ModelVersionSummary, type Project } from "../lib/api.ts";
 import { diffLines, withContext } from "../lib/diff.ts";
 import { errorText, loadProjects, toast } from "../lib/state.ts";
+import { focusedText, focusOn, modelOutline, type Focus, type ModelItem } from "../lib/outline.ts";
 import ConceptsEditor from "./ConceptsEditor.vue";
+import DraftDialog from "./DraftDialog.vue";
 import Icon from "./Icon.vue";
+import ModelOutline from "./ModelOutline.vue";
 import YamlEditor from "./YamlEditor.vue";
 
 /**
@@ -22,12 +25,13 @@ const problems = ref<ModelProblem[]>([]);
 const checking = ref(false);
 const liveChecked = ref(false);
 const saving = ref(false);
-const drafting = ref(false);
+const draftOpen = ref(false);
 const note = ref("");
 const loaded = ref(false);
 const viewing = ref<ModelVersion | null>(null);
 const compare = ref(false);
 const editor = ref<InstanceType<typeof YamlEditor>>();
+const partEditor = ref<InstanceType<typeof YamlEditor>>();
 
 const dirty = computed(() => text.value !== (current.value?.yaml ?? ""));
 const errors = computed(() => problems.value.filter((p) => p.severity === "error"));
@@ -56,6 +60,8 @@ watch(
 let timer: ReturnType<typeof setTimeout> | undefined;
 let seq = 0;
 async function check(live: boolean) {
+  // This check covers the one typing has scheduled, which would replace a live result with a lesser one.
+  clearTimeout(timer);
   const mine = ++seq;
   if (!text.value.trim()) {
     problems.value = [];
@@ -101,18 +107,79 @@ async function save() {
   }
 }
 
-async function draft() {
-  if (text.value.trim() && !confirm("Replace the editor's text with a draft generated from the database schemas and Azure tables? Nothing is saved until you save a version.")) return;
-  drafting.value = true;
-  try {
-    text.value = (await api.projects.draftModel(props.project.id)).yaml;
-    void check(true);
-  } catch (e) {
-    toast(errorText(e), "danger");
-  } finally {
-    drafting.value = false;
-  }
+function onDrafted(yaml: string, tables: number, replaced: boolean) {
+  draftOpen.value = false;
+  if (replaced) focus.value = null;
+  text.value = yaml;
+  void nextTick(() => check(true));
+  toast(`${replaced ? "Drafted" : "Added"} ${tables} ${tables === 1 ? "entity" : "entities"}. Review the TODOs, then save a version.`, "success", 5000);
 }
+
+// Outline -------------------------------------------------------------------------
+
+const OUTLINE_KEY = "dbober.model.outline";
+const showOutline = ref(localStorage.getItem(OUTLINE_KEY) !== "off");
+watch(showOutline, (on) => localStorage.setItem(OUTLINE_KEY, on ? "on" : "off"));
+
+/** The last outline that could be read, and whether the text moved on to something unreadable. */
+const items = ref<ModelItem[]>([]);
+const stale = ref(false);
+let outlineTimer: ReturnType<typeof setTimeout> | undefined;
+function readOutline() {
+  clearTimeout(outlineTimer);
+  const next = text.value.trim() ? modelOutline(text.value) : [];
+  stale.value = !next;
+  if (next) items.value = next;
+}
+
+/** The one entity, metric, term or concept being edited on its own, or null for the whole model. */
+const focus = ref<Focus | null>(null);
+const focusKey = ref(0);
+const part = computed({
+  get: () => (focus.value ? (focusedText(text.value, focus.value) ?? "") : ""),
+  set: (value) => {
+    if (focus.value) text.value = focus.value.before + value + focus.value.after;
+  },
+});
+const partProblems = computed(() => {
+  const first = focus.value?.firstLine ?? 1;
+  const last = first + part.value.split("\n").length - 1;
+  return problems.value.filter((p) => p.line && p.line >= first && p.line <= last).map((p) => ({ ...p, line: p.line! - first + 1 }));
+});
+
+function open(item: ModelItem) {
+  // The outline follows typing with a delay: look the item up in the text as it is now.
+  readOutline();
+  const now = items.value.find((i) => i.section === item.section && i.name === item.name);
+  if (stale.value || !now) {
+    showAll();
+    toast(stale.value ? "Fix the YAML's syntax error first." : `"${item.name}" is no longer in the model.`);
+    return;
+  }
+  if (mode.value !== "yaml") mode.value = "yaml";
+  focus.value = focusOn(text.value, now);
+  focusKey.value++;
+}
+
+function showAll(line?: number) {
+  const at = line ?? focus.value?.firstLine;
+  focus.value = null;
+  if (at) void nextTick(() => editor.value?.goto(at));
+}
+
+watch(text, () => {
+  clearTimeout(outlineTimer);
+  outlineTimer = setTimeout(readOutline, 200);
+  // Something else changed the text around the open part (a restored version, a new draft).
+  if (focus.value && focusedText(text.value, focus.value) === null) {
+    readOutline();
+    const { section, name } = focus.value;
+    const again = stale.value ? undefined : items.value.find((i) => i.section === section && i.name === name);
+    focus.value = again ? focusOn(text.value, again) : null;
+    focusKey.value++;
+  }
+});
+onBeforeUnmount(() => clearTimeout(outlineTimer));
 
 async function view(version: number) {
   if (version === current.value?.version && !dirty.value) {
@@ -144,7 +211,10 @@ const diffStats = computed(() => {
 function goto(p: ModelProblem) {
   if (!p.line) return;
   if (mode.value !== "yaml") mode.value = "yaml";
-  void nextTick(() => editor.value?.goto(p.line!));
+  const f = focus.value;
+  const inside = f && p.line >= f.firstLine && p.line < f.firstLine + part.value.split("\n").length;
+  if (f && !inside) showAll(p.line);
+  else void nextTick(() => (f ? partEditor.value?.goto(p.line! - f.firstLine + 1) : editor.value?.goto(p.line!)));
 }
 
 function when(iso: string) {
@@ -161,13 +231,15 @@ function when(iso: string) {
           <button class="segmented__item" type="button" role="tab" :aria-selected="mode === 'yaml'" @click="mode = 'yaml'"><Icon name="code" :size="13" /> YAML</button>
           <button class="segmented__item" type="button" role="tab" :aria-selected="mode === 'concepts'" @click="mode = 'concepts'"><Icon name="graph" :size="13" /> Concepts</button>
         </div>
+        <button v-if="mode === 'yaml'" class="btn btn--ghost btn--sm" type="button" :aria-pressed="showOutline" title="Show or hide the outline" @click="showOutline = !showOutline"><Icon name="sidebar" :size="14" /> Outline</button>
+        <button v-if="mode === 'yaml'" class="btn btn--ghost btn--sm" type="button" :disabled="!text.trim()" title="Find in the YAML (Cmd/Ctrl+F)" @click="(focus ? partEditor : editor)?.find()"><Icon name="search" :size="14" /> Find</button>
         <span v-if="current" class="badge">v{{ current.version }}</span>
         <span v-if="dirty" class="badge badge--warning">unsaved changes</span>
         <span v-else-if="current && !current.valid" class="badge badge--danger">has errors</span>
         <span class="faint small" :title="'Conversations use the latest valid version'">Conversations use {{ latestValid ? `v${latestValid}` : "no model yet" }}</span>
         <span class="toolbar__spacer" />
-        <button class="btn btn--ghost btn--sm" type="button" :disabled="drafting || !project.connections.length" title="Build a starting model from the tables of this project's connections" @click="draft">
-          <span v-if="drafting" class="spinner" /><Icon v-else name="sparkles" :size="14" /> Draft from schema
+        <button class="btn btn--ghost btn--sm" type="button" :disabled="!project.connections.length" title="Describe tables of this project's connections: a first model, or more entities" @click="draftOpen = true">
+          <Icon name="sparkles" :size="14" /> Draft from schema
         </button>
         <button class="btn btn--ghost btn--sm" type="button" :disabled="checking || !text.trim()" title="Check tables and columns against the databases (Azure tables against a sample of entities)" @click="check(true)">
           <span v-if="checking" class="spinner" /><Icon v-else name="check" :size="14" /> Check against data
@@ -184,14 +256,26 @@ function when(iso: string) {
           <strong>Describe what the data means.</strong>
           The semantic model names your entities (tables), their dimensions and measures, how they join, shared metrics and business terms. The assistant
           uses it to answer questions the way your team defines them.
-          <span v-if="project.connections.length">Start with <button class="linklike" type="button" @click="draft">a draft from the schema</button>.</span>
+          <span v-if="project.connections.length">Start with <button class="linklike" type="button" @click="draftOpen = true">a draft from the schema</button>.</span>
           <span v-else>Add a connection to the project first.</span>
         </div>
       </div>
 
       <ConceptsEditor v-if="mode === 'concepts'" v-model="text" :project="project" :problems="problems" @yaml="mode = 'yaml'" />
       <div v-else class="model__editor" :class="{ 'model__editor--split': viewing }">
-        <YamlEditor ref="editor" v-model="text" :problems="problems" @save="save" />
+        <div class="model__yaml">
+          <ModelOutline v-if="showOutline && (items.length || stale)" :items="items" :text="text" :problems="problems" :active="focus" :stale="stale" @pick="open" />
+          <div class="model__text">
+            <div v-if="focus" class="toolbar part">
+              <button class="btn btn--ghost btn--sm" type="button" @click="showAll()"><Icon name="chevronRight" :size="14" class="part__back" /> Whole model</button>
+              <span class="faint">{{ focus.section }}</span>
+              <strong class="mono">{{ focus.name }}</strong>
+            </div>
+            <YamlEditor v-if="focus" :key="focusKey" ref="partEditor" v-model="part" class="model__fill" :problems="partProblems" :first-line="focus.firstLine" @save="save" />
+            <!-- Kept while a part is open, so its undo history and scroll position stay. -->
+            <YamlEditor v-show="!focus" ref="editor" v-model="text" class="model__fill" :problems="problems" @save="save" />
+          </div>
+        </div>
         <section v-if="viewing" class="model__side" :aria-label="`Version ${viewing.version}`">
           <div class="toolbar model__side-bar">
             <strong>Version {{ viewing.version }}</strong>
@@ -244,6 +328,8 @@ function when(iso: string) {
         </ul>
       </div>
     </div>
+
+    <DraftDialog v-if="draftOpen" :project="project" :yaml="text" @close="draftOpen = false" @drafted="onDrafted" />
 
     <aside class="versions" aria-label="Versions">
       <div class="versions__head">
@@ -309,6 +395,29 @@ function when(iso: string) {
   grid-template-columns: minmax(0, 1fr);
   flex: 1;
   min-height: 0;
+}
+.model__yaml {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+.model__text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.model__fill {
+  flex: 1;
+  min-height: 0;
+}
+.part {
+  border-bottom: var(--border-width) solid var(--color-border);
+  font-size: var(--text-sm);
+}
+.part__back {
+  transform: rotate(180deg);
 }
 .model__editor--split {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
