@@ -15,7 +15,9 @@ RUN pnpm --filter web build \
 RUN node apps/server/scripts/fetch-duckdb-extensions.ts --dir /out/server/duckdb-extensions
 
 FROM node:22-slim
+# DuckDB calls run on Node's worker threads (UV_THREADPOOL_SIZE), 4 by default.
 ENV NODE_ENV=production \
+    UV_THREADPOOL_SIZE=16 \
     PORT=8080 \
     DBOBER_DATA_DIR=/data \
     DBOBER_IN_DOCKER=1 \

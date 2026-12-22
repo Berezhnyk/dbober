@@ -154,6 +154,13 @@ export function createApi({ store, db, azure, maxRows, queryTimeoutMs }: ApiDeps
     return c.json(await db.rows(c.req.param("id"), c.req.param("db"), c.req.param("table"), q));
   });
 
+  // The total of a page that came without one. Stops counting when the browser stops waiting.
+  api.post(`${tablePath}/rows/count`, async (c) => {
+    const q = (await c.req.json().catch(() => ({}))) as RowsQuery;
+    const total = await db.countRows(c.req.param("id"), c.req.param("db"), c.req.param("table"), q, { timeoutMs: queryTimeoutMs, signal: c.req.raw.signal });
+    return c.json({ total });
+  });
+
   api.post(`${tablePath}/changes/preview`, async (c) => {
     const { changes } = (await c.req.json()) as { changes: RowChange[] };
     return c.json({ statements: await db.rowChangesSql(c.req.param("id"), c.req.param("db"), c.req.param("table"), changes) });

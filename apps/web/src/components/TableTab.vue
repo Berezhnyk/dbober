@@ -12,17 +12,38 @@ const props = defineProps<{ tab: Tab }>();
 const details = shallowRef<TableDetails | null>(null);
 const error = ref<string | null>(null);
 
+const isDelta = computed(() => connectionById(props.tab.connectionId)?.kind === "delta");
+
+/** What `details` were loaded for. */
+let loadedFor = "";
 async function load() {
+  const key = loadKey.value;
+  loadedFor = key;
   error.value = null;
   try {
-    details.value = await api.table(props.tab.connectionId, props.tab.database!, props.tab.table!);
+    const result = await api.table(props.tab.connectionId, props.tab.database!, props.tab.table!);
+    if (loadedFor === key) details.value = result;
   } catch (e) {
+    if (loadedFor !== key) return;
     error.value = errorText(e);
+    loadedFor = "";
   }
 }
-watch(() => [props.tab.connectionId, props.tab.database, props.tab.table, schemaVersion.value], load, { immediate: true });
-
-const isDelta = computed(() => connectionById(props.tab.connectionId)?.kind === "delta");
+const loadKey = computed(() => JSON.stringify([props.tab.connectionId, props.tab.database, props.tab.table, schemaVersion.value]));
+/**
+ * A Delta table's details read its whole transaction log, competing with the rows for the
+ * connection, so they load once a view that shows them opens. The Data view needs none.
+ */
+const wanted = computed(() => !isDelta.value || (props.tab.view ?? "data") !== "data");
+watch(
+  [loadKey, wanted],
+  () => {
+    if (loadedFor === loadKey.value) return;
+    if (!wanted.value) details.value = null;
+    else void load();
+  },
+  { immediate: true },
+);
 
 const VIEWS = computed(() => [
   { id: "data", label: "Data", icon: "table" } as const,

@@ -43,9 +43,9 @@ export function azureRoot(uri: string): { root: Root; path: string } {
   throw new DbError(`${uri} is not an az:// or abfss:// location.`);
 }
 
-/** A fixed token, from the Azure CLI. */
-function staticCredential(token: string, expiresAt: number): TokenCredential {
-  return { getToken: async (): Promise<AccessToken> => ({ token, expiresOnTimestamp: expiresAt }) };
+/** The Azure CLI's token. The lake replaces it in the same object before it runs out. */
+function cliCredential(cli: { token: string; expiresAt: number }): TokenCredential {
+  return { getToken: async (): Promise<AccessToken> => ({ token: cli.token, expiresOnTimestamp: cli.expiresAt }) };
 }
 
 export function createAzureLister(
@@ -77,7 +77,7 @@ export function createAzureLister(
       break;
     case "credentialChain":
       if (!url) throw new DbError("Enter the storage account name.");
-      service = new BlobServiceClient(url, cliToken ? staticCredential(cliToken.token, cliToken.expiresAt) : new DefaultAzureCredential(), sdk);
+      service = new BlobServiceClient(url, cliToken ? cliCredential(cliToken) : new DefaultAzureCredential(), sdk);
       break;
     default:
       if (!url) throw new DbError("Enter the storage account name.");
@@ -96,9 +96,16 @@ async function findTables(container: ContainerClient, root: Root, location: stri
   const found: string[] = [];
   for (let d = 0; d <= depth && level.length; d++) {
     const next: string[] = [];
-    await eachLimited(level, 8, async (prefix) => {
+    await eachLimited(level, 16, async (prefix) => {
       const children: string[] = [];
       try {
+        // Ask for the log folder by name first. Listing a table's own folder instead would page
+        // through all its data files, 5,000 at a time, only to find the log among them.
+        if (await hasAny(container, `${prefix}_delta_log/`)) {
+          found.push(prefix);
+          return;
+        }
+        if (d === depth) return;
         for await (const item of container.listBlobsByHierarchy("/", { prefix })) {
           if (item.kind === "prefix") children.push(item.name.endsWith("/") ? item.name : `${item.name}/`);
         }
@@ -106,12 +113,24 @@ async function findTables(container: ContainerClient, root: Root, location: stri
         if ((error as { statusCode?: number }).statusCode === 404) return;
         throw toListError(error);
       }
-      if (children.includes(`${prefix}_delta_log/`)) found.push(prefix);
-      else if (d < depth) next.push(...children);
+      next.push(...children);
     });
     level = next;
   }
   return found.map((p) => (p ? `${root.prefix}/${p.replace(/\/+$/, "")}` : root.prefix)).sort();
+}
+
+/** Whether anything is stored under a prefix. A missing folder holds nothing. */
+async function hasAny(container: ContainerClient, prefix: string): Promise<boolean> {
+  try {
+    // A service may answer with an empty page and more to come, so go on until there is an item.
+    for await (const page of container.listBlobsFlat({ prefix }).byPage({ maxPageSize: 1 })) {
+      if (page.segment.blobItems.length) return true;
+    }
+  } catch (error) {
+    if ((error as { statusCode?: number }).statusCode !== 404) throw error;
+  }
+  return false;
 }
 
 /** Runs fn over items, at most `limit` at a time. */

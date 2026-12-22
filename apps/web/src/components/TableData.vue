@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, reactive, ref, shallowRef, watch } from "vue";
-import { api, type FilterOp, type RowChange, type RowsPage } from "../lib/api.ts";
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
+import { api, type FilterOp, type RowChange, type RowsPage, type RowsQuery } from "../lib/api.ts";
 import { toCsv } from "../lib/export.ts";
 import { connectionById, errorText, openQueryTab, saveFile, toast, type Tab } from "../lib/state.ts";
 import DataGrid from "./DataGrid.vue";
@@ -61,26 +61,64 @@ const loadedCount = computed(() => page.value?.rows.length ?? 0);
 const dirty = computed(() => Object.keys(edits).length > 0 || newRows.value.length > 0 || deleted.size > 0);
 const changeCount = computed(() => new Set(Object.keys(edits).map((k) => k.split(":")[0])).size + newRows.value.length + deleted.size);
 
-async function load() {
-  loading.value = true;
-  error.value = null;
+/** The total when a page came without one: counted after its rows show, and kept while paging. */
+const counted = ref<{ key: string; total: number | null } | null>(null);
+const counting = ref(false);
+let count: AbortController | undefined;
+
+async function countRows(q: RowsQuery, key: string) {
+  const mine = (count = new AbortController());
+  counting.value = true;
   try {
-    page.value = await api.rows(props.tab.connectionId, props.tab.database!, props.tab.table!, {
-      offset: offset.value,
-      limit: limit.value,
-      orderBy: sort.value?.column,
-      orderDir: sort.value?.dir,
-      filters: appliedFilters.value.filter((f) => f.column),
-      asOf: props.tab.asOf,
-    });
-    discard();
-  } catch (e) {
-    error.value = errorText(e);
+    const { total } = await api.countRows(props.tab.connectionId, props.tab.database!, props.tab.table!, q, mine.signal);
+    if (count === mine) counted.value = { key, total };
+  } catch {
+    // Stopped, or too much to count in time: the rows show without a total.
+    if (count === mine) counted.value = { key, total: null };
   } finally {
-    loading.value = false;
+    if (count === mine) counting.value = false;
   }
 }
-watch(() => [props.tab.connectionId, props.tab.database, props.tab.table], load, { immediate: true });
+
+function stopCounting() {
+  count?.abort();
+  count = undefined;
+  counting.value = false;
+}
+onBeforeUnmount(stopCounting);
+
+let loads = 0;
+async function load(options: { paging?: boolean } = {}) {
+  const mine = ++loads;
+  loading.value = true;
+  error.value = null;
+  const query: RowsQuery = {
+    offset: offset.value,
+    limit: limit.value,
+    orderBy: sort.value?.column,
+    orderDir: sort.value?.dir,
+    filters: appliedFilters.value.filter((f) => f.column),
+    asOf: props.tab.asOf,
+  };
+  const key = JSON.stringify([props.tab.connectionId, props.tab.database, props.tab.table, query.filters, query.asOf]);
+  // Paging keeps the total, and a count still under way; anything else counts again.
+  if (!options.paging) {
+    stopCounting();
+    counted.value = null;
+  }
+  try {
+    const result = await api.rows(props.tab.connectionId, props.tab.database!, props.tab.table!, query);
+    if (mine !== loads) return;
+    page.value = result;
+    discard();
+    if (result.countLater && counted.value?.key !== key && !counting.value) void countRows({ filters: query.filters, asOf: query.asOf }, key);
+  } catch (e) {
+    if (mine === loads) error.value = errorText(e);
+  } finally {
+    if (mine === loads) loading.value = false;
+  }
+}
+watch(() => [props.tab.connectionId, props.tab.database, props.tab.table], () => load(), { immediate: true });
 watch(
   () => JSON.stringify(props.tab.asOf ?? null),
   () => {
@@ -104,7 +142,7 @@ function onSort(column: string) {
 function go(to: number) {
   if (!guard()) return;
   offset.value = Math.max(0, to);
-  void load();
+  void load({ paging: true });
 }
 
 function applyFilters() {
@@ -212,7 +250,8 @@ function exportCsv() {
   if (page.value) void saveFile(`${props.tab.table}.csv`, toCsv(page.value.fields, page.value.rows), "text/csv");
 }
 
-const total = computed(() => page.value?.total ?? null);
+const total = computed(() => page.value?.total ?? (page.value?.countLater ? (counted.value?.total ?? null) : null));
+const lastPage = computed(() => (total.value != null ? pageEnd.value >= total.value : page.value != null && loadedCount.value < limit.value));
 const pageEnd = computed(() => offset.value + loadedCount.value);
 </script>
 
@@ -306,11 +345,12 @@ const pageEnd = computed(() => offset.value + loadedCount.value);
       <span class="num muted small">
         <template v-if="loadedCount">{{ (offset + 1).toLocaleString() }}–{{ pageEnd.toLocaleString() }}</template><template v-else>0</template>
         <template v-if="total != null"> of {{ total.toLocaleString() }}</template>
+        <span v-else-if="counting" class="faint" title="Counting reads more of the table, so it runs after the rows show."> · counting…</span>
       </span>
       <button class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="Previous page" :disabled="offset === 0" @click="go(offset - limit)">
         <Icon name="chevronRight" :size="14" style="transform: rotate(180deg)" />
       </button>
-      <button class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="Next page" :disabled="total != null && pageEnd >= total" @click="go(offset + limit)">
+      <button class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="Next page" :disabled="lastPage" @click="go(offset + limit)">
         <Icon name="chevronRight" :size="14" />
       </button>
       <label class="small muted">

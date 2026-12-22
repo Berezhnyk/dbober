@@ -229,6 +229,8 @@ export interface RowsPage {
   fields: ResultField[];
   rows: unknown[][];
   total: number | null;
+  /** The total was not known yet: ask for it with the table's rows/count endpoint. */
+  countLater?: boolean;
   primaryKey: string[];
   sql: string;
 }

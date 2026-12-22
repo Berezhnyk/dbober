@@ -101,16 +101,27 @@ describe("Delta Lake on the demo lake", { skip: haveExtensions ? false : "DuckDB
     assert.equal(page.total, 487);
     assert.equal(page.fields[0]!.name, "order_id");
     assert.equal(typeof page.rows[0]![0], "number");
-    const filtered = await engines.rows(id, "main", "orders", { filters: [{ column: "status", op: "=", value: "cancelled" }] });
-    const cancelled = filtered.total!;
+    const status = { filters: [{ column: "status", op: "=" as const, value: "cancelled" }] };
+    // A full page of a filtered table comes without waiting for the count, which is asked for after.
+    const filtered = await engines.rows(id, "main", "orders", { ...status, limit: 5 });
+    assert.equal(filtered.rows.length, 5);
+    assert.equal(filtered.total, null);
+    assert.equal(filtered.countLater, true);
+    assert.match(filtered.sql, /FROM "main"."orders" WHERE/);
+    const cancelled = (await engines.countRows(id, "main", "orders", status))!;
     assert.ok(cancelled > 0);
-    const old = await engines.rows(id, "main", "orders", { asOf: { version: 1 }, filters: [{ column: "status", op: "=", value: "cancelled" }] });
-    assert.ok(old.total! > cancelled, "version 3 deleted early cancelled orders");
+    // A page that is not full is the last one, so it has the total.
+    const all = await engines.rows(id, "main", "orders", { ...status, limit: 1000 });
+    assert.equal(all.total, cancelled);
+    assert.equal(all.countLater, false);
+    const old = await engines.countRows(id, "main", "orders", { ...status, asOf: { version: 1 } });
+    assert.ok(old! > cancelled, "version 3 deleted early cancelled orders");
     const numeric = await engines.rows(id, "main", "orders", { filters: [{ column: "order_id", op: "<=", value: "10" }] });
     assert.ok(numeric.total! <= 10);
     const like = await engines.rows(id, "main", "customers", { filters: [{ column: "email", op: "like", value: "cz.%" }] });
     assert.ok(like.total! > 0);
     await assert.rejects(engines.rows(id, "main", "orders", { orderBy: "nope" }), /Unknown column/);
+    await assert.rejects(engines.countRows(id, "main", "orders", status, { signal: AbortSignal.abort() }), { code: "interrupted" });
   });
 
   test("lists the commits of a table", async () => {
@@ -199,6 +210,46 @@ describe("Delta Lake on the demo lake", { skip: haveExtensions ? false : "DuckDB
     const r = await engines.run(conn.id, "SELECT count(*) FROM sales.o", { maxRows: 1 });
     assert.equal(r.results[0]!.rows![0]![0], 487);
     assert.deepEqual((await engines.tables(conn.id, "main")).map((t) => t.name), ["p"]);
+  });
+
+  test("an Azure CLI token is shared at start, and replaced in place before it runs out", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "dbober-delta-token-"));
+    const service = new DeltaService(store, { extensionDir, dataDir: dir, localRoots: [], memoryLimit: "512MB", threads: 1, azureChain: "cli;env" });
+    let calls = 0;
+    let lifetime = 60_000;
+    let fail = false;
+    service.cliToken = async () => {
+      calls++;
+      if (fail) throw new Error("az login needed");
+      return { token: `t${calls}`, expiresAt: Date.now() + lifetime };
+    };
+    const lake = (name: string) =>
+      store.createConnection(
+        parseConnection({
+          kind: "delta",
+          name,
+          // Nothing answers here: the table's view fails in the background, which is fine.
+          delta: { storage: "azure", location: "abfss://c@127.0.0.1.dfs.invalid/x", auth: "credentialChain", accountName: "acct", discover: false, tables: [{ name: "t", path: "t" }] },
+        }),
+      ).id;
+    const [a, b] = [lake("a"), lake("b")];
+    const opened = await Promise.all([service.tables(a, "main"), service.tables(b, "main")]);
+    assert.deepEqual(opened.map((t) => t.length), [1, 1]);
+    // One az run to open both. Its token has under 5 minutes left, so each lake then fetched its own.
+    assert.equal(calls, 3);
+    // It still works for a while, and a new one was just fetched: no more az runs, nobody waits.
+    await service.tables(a, "main");
+    assert.equal(calls, 3);
+    // Run out: the next use waits for a new token, and says so when there is none.
+    lifetime = 3_600_000;
+    const open = await (service as unknown as { lakes: Map<string, Promise<{ cli: { token: string; expiresAt: number }; tables: Map<string, unknown> }>> }).lakes.get(a)!;
+    open.cli.expiresAt = Date.now() - 1;
+    fail = true;
+    await assert.rejects(service.tables(a, "main"), /az login needed/);
+    fail = false;
+    assert.equal((await service.tables(a, "main")).length, 1);
+    assert.equal(open.cli.token, "t5");
+    await service.closeAll();
   });
 
   const azurite = process.env.DBOBER_TEST_AZURITE;

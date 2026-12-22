@@ -65,12 +65,13 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
 }
 
-async function request<T>(method: string, path: string, body?: unknown, raw?: Blob): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, raw?: Blob, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api${path}`, {
     method,
     headers: raw ? { "content-type": "application/octet-stream" } : body === undefined ? undefined : { "content-type": "application/json" },
     body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
     credentials: "same-origin",
+    signal,
   });
   if (response.status === 204) return undefined as T;
   const text = await response.text();
@@ -131,6 +132,8 @@ export const api = {
   deltaHistory: (id: string, db: string, table: string, before?: number) =>
     request<DeltaHistory>("GET", `${base(id, db)}/tables/${enc(table)}/delta-history?limit=50${before != null ? `&before=${before}` : ""}`),
   rows: (id: string, db: string, table: string, q: RowsQuery) => request<RowsPage>("POST", `${base(id, db)}/tables/${enc(table)}/rows`, q),
+  countRows: (id: string, db: string, table: string, q: RowsQuery, signal: AbortSignal) =>
+    request<{ total: number | null }>("POST", `${base(id, db)}/tables/${enc(table)}/rows/count`, q, undefined, signal),
   previewChanges: (id: string, db: string, table: string, changes: RowChange[]) =>
     request<{ statements: string[] }>("POST", `${base(id, db)}/tables/${enc(table)}/changes/preview`, { changes }),
   applyChanges: (id: string, db: string, table: string, changes: RowChange[]) =>

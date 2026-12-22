@@ -238,6 +238,9 @@ async fn start_server(app: &AppHandle) -> Result<Url, String> {
             ("HOST", "127.0.0.1".to_string()),
             ("PORT", port.to_string()),
             ("NODE_ENV", "production".to_string()),
+            // DuckDB calls run on Node's worker threads, 4 by default: a few slow lake reads would
+            // hold up every other query, file read and host name lookup.
+            ("UV_THREADPOOL_SIZE", "16".to_string()),
             // Settings meant for a server install would change how the desktop app signs in.
             ("DBOBER_PASSWORD", String::new()),
             ("DBOBER_AUTH", String::new()),
