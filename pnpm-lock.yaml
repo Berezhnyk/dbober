@@ -80,6 +80,9 @@ importers:
       '@codemirror/lint':
         specifier: ^6.9.8
         version: 6.9.8
+      '@codemirror/search':
+        specifier: ^6.7.3
+        version: 6.7.3
       '@codemirror/state':
         specifier: ^6.7.6
         version: 6.7.6

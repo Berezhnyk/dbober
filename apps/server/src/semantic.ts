@@ -1,4 +1,4 @@
-import { LineCounter, parseDocument, stringify, type Document } from "yaml";
+import { Document, isSeq, LineCounter, parseDocument, visit } from "yaml";
 import { AZURE_AGGS } from "./azure-aggregate.ts";
 import { parseConcepts, type SemanticConcept } from "./ontology.ts";
 import type { ConnectionKind, ModelProblem, ProjectConnection, Relations } from "./types.ts";
@@ -350,30 +350,54 @@ export async function checkAgainstSchema(
   return problems;
 }
 
-/** A starting model from the project's tables, columns and foreign keys. */
 export interface AzureTableSample {
   connection: ProjectConnection;
   table: string;
   properties: { name: string; type: string }[];
 }
 
-export function draftModel(projectName: string, sources: { connection: ProjectConnection; relations: Relations }[], azure: AzureTableSample[] = []): string {
+/**
+ * A starting model from the project's tables, columns and foreign keys, one line per column. With
+ * `existing`, the draft is meant to be added to that model: its entity names are left alone, and
+ * foreign keys to its tables become joins.
+ */
+export function draftModel(
+  projectName: string,
+  sources: { connection: ProjectConnection; relations: Relations; /** The tables to describe; all when left out. */ only?: Set<string> }[],
+  azure: AzureTableSample[] = [],
+  existing?: { model: SemanticModel; connections: ProjectConnection[] },
+): string {
   const entities: Record<string, unknown> = {};
   const used = new Set<string>();
   const entityOf = new Map<string, string>();
+  for (const [name, e] of Object.entries(existing?.model.entities ?? {})) {
+    used.add(name);
+    const connection = existing!.connections.find((c) => c.alias === e.connection);
+    const { database, table } = splitTable(e.table, connection?.database ?? null);
+    if (connection && e.source === "sql" && !entityOf.has(`${connection.connectionId}:${database}:${table}`)) entityOf.set(`${connection.connectionId}:${database}:${table}`, name);
+  }
+  // Metrics share the entities' namespace.
+  for (const m of existing?.model.metrics ?? []) used.add(m.name);
+  const unique = (base: string, alias: string) => {
+    let name = used.has(base) ? `${alias}_${base}` : base;
+    for (let i = 2; used.has(name); i++) name = `${alias}_${base}_${i}`;
+    used.add(name);
+    return name;
+  };
+  const picked = (s: (typeof sources)[number]) => s.relations.tables.filter((t) => !s.only || s.only.has(t.name));
 
-  for (const { connection, relations } of sources) {
-    for (const t of relations.tables) {
-      let name = t.name.replace(/[^A-Za-z0-9_]/g, "_");
-      if (used.has(name)) name = `${connection.alias}_${name}`;
-      used.add(name);
+  for (const source of sources) {
+    const { connection, relations } = source;
+    for (const t of picked(source)) {
+      const name = unique(t.name.replace(/[^A-Za-z0-9_]/g, "_"), connection.alias);
       entityOf.set(`${connection.connectionId}:${relations.schema}:${t.name}`, name);
     }
   }
 
-  for (const { connection, relations } of sources) {
+  for (const source of sources) {
+    const { connection, relations } = source;
     const multiDb = sources.filter((s) => s.connection.connectionId === connection.connectionId).length > 1 || connection.database !== relations.schema;
-    for (const t of relations.tables) {
+    for (const t of picked(source)) {
       const name = entityOf.get(`${connection.connectionId}:${relations.schema}:${t.name}`)!;
       const pk = t.columns.find((c) => c.key === "PRI")?.name;
       const fkCols = new Set(relations.foreignKeys.filter((f) => f.table === t.name).flatMap((f) => f.columns));
@@ -410,9 +434,7 @@ export function draftModel(projectName: string, sources: { connection: ProjectCo
   }
 
   for (const { connection, table, properties } of azure) {
-    let name = table.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9_]/g, "_").toLowerCase();
-    if (used.has(name)) name = `${connection.alias}_${name}`;
-    used.add(name);
+    const name = unique(table.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9_]/g, "_").toLowerCase(), connection.alias);
     const dimensions: Record<string, unknown>[] = [{ name: "partition", property: "PartitionKey", type: "string" }];
     const measures: Record<string, unknown>[] = [{ name: `${singular(name)}_count`, agg: "count", description: `Number of ${table} entities` }];
     for (const p of properties) {
@@ -431,9 +453,15 @@ export function draftModel(projectName: string, sources: { connection: ProjectCo
     };
   }
 
-  const doc = { version: 1, name: projectName, description: "TODO: what this data is about", entities, metrics: [], glossary: [] };
+  const doc = new Document(existing ? { entities } : { version: 1, name: projectName, description: "TODO: what this data is about", entities, metrics: [], glossary: [] });
+  // Dimensions, measures and joins take one line each.
+  visit(doc, {
+    Seq: (_, seq) => {
+      for (const item of seq.items) if (item && typeof item === "object" && "items" in item && !isSeq(item)) (item as { flow?: boolean }).flow = true;
+    },
+  });
   const header = "# Generated from the live schema. Review descriptions, drop what is not useful and add metrics.\n";
-  return header + stringify(doc, { lineWidth: 0, collectionStyle: "any", flowCollectionPadding: true });
+  return (existing ? "" : header) + doc.toString({ lineWidth: 0, flowCollectionPadding: true });
 }
 
 function columnKind(type: string): "number" | "time" | "string" | "boolean" | "other" {
