@@ -6,6 +6,7 @@ import { learnProperties, parseFilter, type FilterProblem, type FilterProperty }
 import { askAi, connectionById, errorText, schemaVersion, saveFile, toast, type Tab } from "../lib/state.ts";
 import AzurePane from "./AzurePane.vue";
 import DataGrid from "./DataGrid.vue";
+import AzureFilterHistory from "./AzureFilterHistory.vue";
 import AzureFilterRows from "./AzureFilterRows.vue";
 import EntityPanel from "./EntityPanel.vue";
 import Icon from "./Icon.vue";
@@ -110,6 +111,11 @@ function run() {
   creating.value = false;
   checkFilter();
   void load();
+}
+
+function useFilter(text: string) {
+  filter.value = text;
+  run();
 }
 
 function clearFilter() {
@@ -236,6 +242,7 @@ function ask() {
           <Icon name="filter" :size="14" /> Filter
         </button>
         <ODataInput ref="filterInput" v-model="filter" class="query__field" label="OData filter" placeholder="Type for suggestions, e.g. PartitionKey eq 'eu'" :known="known" :problems="problems" @run="run" />
+        <AzureFilterHistory :connection-id="tab.connectionId" :table="table" @pick="useFilter" />
         <button class="btn btn--sm" :class="{ 'btn--primary': pending }" type="submit"><Icon name="play" :size="14" /> Run</button>
         <button v-if="appliedFilter" class="btn btn--ghost btn--sm" type="button" @click="clearFilter">Clear</button>
       </form>

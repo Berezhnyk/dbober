@@ -221,11 +221,21 @@ export function createApi({ store, db, azure, maxRows, queryTimeoutMs }: ApiDeps
   });
   api.delete(`${az}/tables/:table`, async (c) => {
     await azure.deleteTable(c.req.param("id")!, c.req.param("table")!);
+    store.removeFilters(c.req.param("id")!, c.req.param("table")!);
     return c.body(null, 204);
   });
   api.post(`${az}/tables/:table/query`, async (c) => {
     const q = (await c.req.json().catch(() => ({}))) as EntityQuery;
-    return c.json(await azure.queryEntities(c.req.param("id")!, c.req.param("table")!, q));
+    const page = await azure.queryEntities(c.req.param("id")!, c.req.param("table")!, q);
+    // Only filters the service accepted are worth offering again.
+    if (q.filter?.trim() && !q.continuationToken) store.addFilter(c.req.param("id")!, c.req.param("table")!, q.filter.trim());
+    return c.json(page);
+  });
+  api.get(`${az}/tables/:table/filters`, (c) => c.json(store.listFilters(c.req.param("id")!, c.req.param("table")!)));
+  // One filter with ?filter=, otherwise the table's whole filter history.
+  api.delete(`${az}/tables/:table/filters`, (c) => {
+    store.removeFilters(c.req.param("id")!, c.req.param("table")!, c.req.query("filter"));
+    return c.body(null, 204);
   });
   api.post(`${az}/tables/:table/changes`, async (c) => {
     const { changes } = (await c.req.json()) as { changes: EntityChange[] };

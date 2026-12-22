@@ -482,6 +482,12 @@ export interface AzureEntity {
   properties: Record<string, EntityProperty>;
 }
 
+/** An OData filter that worked on an Azure table, newest use first in lists. */
+export interface FilterHistoryEntry {
+  filter: string;
+  usedAt: string;
+}
+
 export interface EntityQuery {
   /** OData filter, e.g. PartitionKey eq 'a' and Age gt 30. */
   filter?: string;

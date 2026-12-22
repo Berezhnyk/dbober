@@ -249,7 +249,7 @@ Entra ID credentials:
 
 Keys, SAS tokens, connection strings and client secrets are encrypted like MySQL passwords. Sovereign clouds work by setting the endpoint suffix under **Advanced**.
 
-To filter a table, press **Filter** and pick a property, an operator and a value, or type OData in the filter line, which suggests properties, operators and values (Ctrl+Space shows the suggestions again). Both edit the same filter. Tables have no fixed schema, so the properties offered are those of the entities loaded so far. Azure Tables compares text exactly, including case, and can't search inside it; "starts with" is written as a range (`Name ge 'Ol' and Name lt 'Om'`).
+To filter a table, press **Filter** and pick a property, an operator and a value, or type OData in the filter line, which suggests properties, operators and values (Ctrl+Space shows the suggestions again). Both edit the same filter. The clock button lists the last 50 filters used on that table, to run again or remove. Tables have no fixed schema, so the properties offered are those of the entities loaded so far. Azure Tables compares text exactly, including case, and can't search inside it; "starts with" is written as a range (`Name ge 'Ol' and Name lt 'Om'`).
 
 Editing entities sends only the properties you changed (a merge), so the others keep their exact types. Removing or renaming a property replaces the whole entity; Azure doesn't report the type of whole-valued `Double`s, so they show as `Int32` and the editor asks you to check them first.
 

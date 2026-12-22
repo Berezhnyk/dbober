@@ -9,6 +9,7 @@ import type {
   Connection,
   ConnectionInput,
   ConversationMeta,
+  FilterHistoryEntry,
   HistoryEntry,
   KnowledgeHit,
   KnowledgeInput,
@@ -55,6 +56,14 @@ CREATE TABLE IF NOT EXISTS history (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS history_by_connection ON history (connection_id, id DESC);
+CREATE TABLE IF NOT EXISTS filter_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  connection_id TEXT NOT NULL,
+  table_name TEXT NOT NULL,
+  filter TEXT NOT NULL,
+  used_at TEXT NOT NULL,
+  UNIQUE (connection_id, table_name, filter)
+);
 CREATE TABLE IF NOT EXISTS saved_queries (
   id TEXT PRIMARY KEY,
   connection_id TEXT,
@@ -153,6 +162,8 @@ CREATE TABLE IF NOT EXISTS conversations (
 `;
 
 const HISTORY_LIMIT = 1000;
+/** Filters kept for each Azure table. */
+const FILTER_LIMIT = 50;
 
 /** DBober's own data: saved connections (passwords encrypted), query history and saved queries. */
 export class Store {
@@ -310,6 +321,7 @@ export class Store {
 
   deleteConnection(id: string): boolean {
     this.db.prepare("DELETE FROM history WHERE connection_id = ?").run(id);
+    this.db.prepare("DELETE FROM filter_history WHERE connection_id = ?").run(id);
     this.db.prepare("UPDATE saved_queries SET connection_id = NULL WHERE connection_id = ?").run(id);
     return Number(this.db.prepare("DELETE FROM connections WHERE id = ?").run(id).changes) > 0;
   }
@@ -343,6 +355,28 @@ export class Store {
 
   clearHistory(connectionId: string) {
     this.db.prepare("DELETE FROM history WHERE connection_id = ?").run(connectionId);
+  }
+
+  /** Remembers a filter used on an Azure table; one used before moves to the top. */
+  addFilter(connectionId: string, table: string, filter: string) {
+    this.db.prepare("DELETE FROM filter_history WHERE connection_id = ? AND table_name = ? AND filter = ?").run(connectionId, table, filter);
+    this.db.prepare("INSERT INTO filter_history (connection_id, table_name, filter, used_at) VALUES (?, ?, ?, ?)").run(connectionId, table, filter, new Date().toISOString());
+    this.db
+      .prepare(
+        "DELETE FROM filter_history WHERE connection_id = ? AND table_name = ? AND id NOT IN (SELECT id FROM filter_history WHERE connection_id = ? AND table_name = ? ORDER BY id DESC LIMIT ?)",
+      )
+      .run(connectionId, table, connectionId, table, FILTER_LIMIT);
+  }
+
+  listFilters(connectionId: string, table: string): FilterHistoryEntry[] {
+    const rows = this.db.prepare("SELECT filter, used_at FROM filter_history WHERE connection_id = ? AND table_name = ? ORDER BY id DESC").all(connectionId, table) as Row[];
+    return rows.map((r) => ({ filter: String(r.filter), usedAt: String(r.used_at) }));
+  }
+
+  /** Forgets one filter of a table, or all of them. */
+  removeFilters(connectionId: string, table: string, filter?: string) {
+    if (filter == null) this.db.prepare("DELETE FROM filter_history WHERE connection_id = ? AND table_name = ?").run(connectionId, table);
+    else this.db.prepare("DELETE FROM filter_history WHERE connection_id = ? AND table_name = ? AND filter = ?").run(connectionId, table, filter);
   }
 
   // Saved queries -----------------------------------------------------------
