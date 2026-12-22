@@ -242,7 +242,9 @@ describe("Delta Lake on the demo lake", { skip: haveExtensions ? false : "DuckDB
     assert.equal(calls, 3);
     // Run out: the next use waits for a new token, and says so when there is none.
     lifetime = 3_600_000;
-    const open = await (service as unknown as { lakes: Map<string, Promise<{ cli: { token: string; expiresAt: number }; tables: Map<string, unknown> }>> }).lakes.get(a)!;
+    const open = await (service as unknown as { lakes: Map<string, Promise<{ cli: { token: string; expiresAt: number }; tables: Map<string, unknown>; renewing?: Promise<void> }>> }).lakes.get(a)!;
+    // The renewal from opening may still be putting its token in DuckDB; it would undo the next line.
+    await open.renewing;
     open.cli.expiresAt = Date.now() - 1;
     fail = true;
     await assert.rejects(service.tables(a, "main"), /az login needed/);
