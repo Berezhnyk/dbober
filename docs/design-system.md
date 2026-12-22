@@ -8,7 +8,7 @@ All values live in [`apps/web/src/styles/tokens.css`](../apps/web/src/styles/tok
 
 1. **Data first.** Chrome is quiet (neutral surfaces, thin borders) so rows, SQL and results carry the colour.
 2. **Never surprise a database.** Anything that writes shows its exact SQL first. Destructive actions use the danger style and say what they do ("Drop", "Empty"), never "OK".
-3. **Know where you are.** A connection's colour tag runs along the top bar and the tabs, so a production connection is never mistaken for a local one.
+3. **Know where you are.** A connection's colour runs along the top bar and the tabs, so a production connection is never mistaken for a local one.
 4. **Keyboard first.** Every action has a visible control, and the frequent ones have shortcuts.
 
 ## Tokens
