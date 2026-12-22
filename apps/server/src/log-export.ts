@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { Hono } from "hono";
 import { maskMessage } from "./log-mask.ts";
 import { tail, type EventLog } from "./log.ts";
+import { dialectOf } from "./sql.ts";
 import type { Store } from "./store.ts";
 import type { Connection, LogEntry, LogsPage } from "./types.ts";
 import type { LogContext } from "./log.ts";
@@ -160,7 +161,7 @@ export function describeSqlCall(connection: (id: string) => Connection | undefin
     if (QUIET.has(method)) return null;
     if (method === "test" || method === "cancel") return { action: `${method} ${method === "test" ? "connection" : "query"}` };
     const conn = connection(String(args[0]));
-    const dialect = conn?.kind === "delta" ? "duckdb" : "mysql";
+    const dialect = dialectOf(conn?.kind);
     const options = (method === "run" ? args[2] : method === "countRows" ? args[4] : undefined) as { timeoutMs?: number } | undefined;
     const context: LogContext = { connection: conn?.name, dialect, action: method, timeoutMs: options?.timeoutMs };
     if (method === "run") return { ...context, sql: String(args[1] ?? ""), action: undefined };

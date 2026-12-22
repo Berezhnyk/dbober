@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import mysql from "mysql2";
 import { AZURE_AGGS, parseGroup } from "./azure-aggregate.ts";
-import { isReadOnly, splitStatements } from "./sql.ts";
+import { dialectOf, isReadOnly, mayRead, splitStatements, type SqlDialect } from "./sql.ts";
 import type { AzureMeasure, ConnectionKind, ReportParam, ReportQuery, ReportSpec, ReportWidget } from "./types.ts";
 
 /** A project connection as specs see it: its alias and what it talks to. */
@@ -143,11 +143,13 @@ function checkQuery(raw: unknown, where: string, errors: string[], conns: SpecCo
   if (!azure) {
     const sql = str(q.sql);
     if (!sql) {
-      errors.push(`${where}.sql is required${conn ? ` for the MySQL connection "${connection}"` : ""}.`);
+      errors.push(`${where}.sql is required${conn ? ` for the SQL connection "${connection}"` : ""}.`);
       return undefined;
     }
-    if (splitStatements(sql).length !== 1) errors.push(`${where}.sql must be exactly one statement.`);
-    else if (!isReadOnly(fillParams(sql, [], {}))) errors.push(`${where}.sql must be read-only (SELECT, WITH, SHOW).`);
+    const dialect = dialectOf(conn?.kind);
+    const reads = (text: string) => (dialect === "tsql" ? mayRead(text, dialect) : isReadOnly(text));
+    if (splitStatements(sql, dialect).length !== 1) errors.push(`${where}.sql must be exactly one statement.`);
+    else if (!reads(fillParams(sql, [], {}, dialect))) errors.push(`${where}.sql must be read-only (SELECT, WITH, SHOW).`);
     uses(sql);
     return connection ? { connection, database: str(q.database), sql } : undefined;
   }
@@ -197,8 +199,7 @@ function strings(v: unknown): string[] {
   return arr(v).map((x) => String(x).trim()).filter(Boolean);
 }
 
-/** SQL flavour of a connection: MySQL, or DuckDB for Delta Lake. */
-export type SqlDialect = "mysql" | "duckdb";
+export type { SqlDialect };
 
 const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
 
@@ -211,8 +212,8 @@ export function placeholders(sql: string): string[] {
  * so report viewers can filter without being able to inject SQL.
  */
 export function fillParams(sql: string, params: ReportParam[], values: Record<string, unknown>, dialect: SqlDialect = "mysql"): string {
-  // DuckDB (Delta Lake) strings know no backslash escapes: only quotes are doubled.
-  const escape = (v: string | null) => (v == null ? "NULL" : dialect === "duckdb" ? `'${v.replaceAll("'", "''")}'` : mysql.escape(v));
+  // DuckDB (Delta Lake) and T-SQL (Fabric) strings know no backslash escapes: only quotes are doubled.
+  const escape = (v: string | null) => (v == null ? "NULL" : dialect !== "mysql" ? `'${v.replaceAll("'", "''")}'` : mysql.escape(v));
   return sql.replace(PLACEHOLDER, (_, name: string) => {
     const param = params.find((p) => p.name === name);
     const raw = Object.hasOwn(values, name) ? values[name] : param?.default;

@@ -5,6 +5,7 @@ import type { SecretBox } from "./crypto.ts";
 import type {
   AzureStorageOptions,
   DeltaLakeOptions,
+  FabricOptions,
   Connection,
   ConnectionInput,
   ConversationMeta,
@@ -172,6 +173,7 @@ export class Store {
     if (!columns.has("kind")) this.db.exec("ALTER TABLE connections ADD COLUMN kind TEXT NOT NULL DEFAULT 'mysql'");
     if (!columns.has("azure")) this.db.exec("ALTER TABLE connections ADD COLUMN azure TEXT");
     if (!columns.has("delta")) this.db.exec("ALTER TABLE connections ADD COLUMN delta TEXT");
+    if (!columns.has("fabric")) this.db.exec("ALTER TABLE connections ADD COLUMN fabric TEXT");
     if (!columns.has("assistant")) this.db.exec("ALTER TABLE connections ADD COLUMN assistant INTEGER NOT NULL DEFAULT 1");
     if (!columns.has("tags")) this.db.exec("ALTER TABLE connections ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'");
   }
@@ -225,8 +227,8 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, tags, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, fabric, tags, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -243,6 +245,7 @@ export class Store {
         JSON.stringify(input.ssl ?? { enabled: false }),
         input.azure ? JSON.stringify(input.azure) : null,
         input.delta ? JSON.stringify(input.delta) : null,
+        input.fabric ? JSON.stringify(input.fabric) : null,
         JSON.stringify(input.tags ?? []),
         now,
         now,
@@ -255,7 +258,7 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `UPDATE connections SET name = ?, host = ?, port = ?, user = ?, database = ?, color = ?, read_only = ?, assistant = ?, ssl = ?, azure = ?, delta = ?, tags = ?, updated_at = ?
+        `UPDATE connections SET name = ?, host = ?, port = ?, user = ?, database = ?, color = ?, read_only = ?, assistant = ?, ssl = ?, azure = ?, delta = ?, fabric = ?, tags = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -270,6 +273,7 @@ export class Store {
         JSON.stringify(input.ssl ?? { enabled: false }),
         input.azure ? JSON.stringify(input.azure) : null,
         input.delta ? JSON.stringify(input.delta) : null,
+        input.fabric ? JSON.stringify(input.fabric) : null,
         JSON.stringify(input.tags ?? []),
         now,
         id,
@@ -288,8 +292,8 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, tags, created_at, updated_at)
-         SELECT ?, kind, ?, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, tags, ?, ? FROM connections WHERE id = ?`,
+        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, fabric, tags, created_at, updated_at)
+         SELECT ?, kind, ?, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, fabric, tags, ?, ? FROM connections WHERE id = ?`,
       )
       .run(copyId, name?.trim() || this.copyName("connections", source.name), now, now, id);
     return this.getConnection(copyId);
@@ -722,7 +726,7 @@ export class Store {
 function toConnection(r: Row): Connection {
   return {
     id: String(r.id),
-    kind: r.kind === "azure-storage" || r.kind === "delta" ? r.kind : "mysql",
+    kind: r.kind === "azure-storage" || r.kind === "delta" || r.kind === "fabric" ? r.kind : "mysql",
     name: String(r.name),
     host: String(r.host),
     port: Number(r.port),
@@ -736,6 +740,7 @@ function toConnection(r: Row): Connection {
     ssl: JSON.parse(String(r.ssl ?? '{"enabled":false}')) as SslOptions,
     ...(r.azure ? { azure: JSON.parse(String(r.azure)) as AzureStorageOptions } : {}),
     ...(r.delta ? { delta: JSON.parse(String(r.delta)) as DeltaLakeOptions } : {}),
+    ...(r.fabric ? { fabric: JSON.parse(String(r.fabric)) as FabricOptions } : {}),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };

@@ -16,7 +16,7 @@ export interface SslOptions {
 }
 
 /** What a saved connection talks to. */
-export type ConnectionKind = "mysql" | "azure-storage" | "delta";
+export type ConnectionKind = "mysql" | "azure-storage" | "delta" | "fabric";
 
 /** How DBober signs in to an Azure Storage account. */
 export type AzureAuth = "connectionString" | "accountKey" | "sas" | "entra";
@@ -102,6 +102,23 @@ export interface DeltaLakeOptions {
   clientId?: string;
 }
 
+/**
+ * Microsoft Fabric over SQL (T-SQL on port 1433): a lakehouse's SQL analytics endpoint or a
+ * warehouse. The server is ConnectionInput.host. Always read-only.
+ */
+export interface FabricOptions {
+  /** The lakehouse or warehouse name. */
+  database: string;
+  /**
+   * "credentialChain": the Azure CLI's sign-in in the desktop app; elsewhere environment
+   * variables, managed identity, Azure CLI. "servicePrincipal": the client secret travels in
+   * ConnectionInput.password. Fabric has no user names and passwords.
+   */
+  auth: "credentialChain" | "servicePrincipal";
+  tenantId?: string;
+  clientId?: string;
+}
+
 export interface ConnectionInput {
   /** "mysql" when omitted. */
   kind?: ConnectionKind;
@@ -123,6 +140,8 @@ export interface ConnectionInput {
   azure?: AzureStorageOptions;
   /** Set for Delta Lake connections. host, port and user are unused for them. */
   delta?: DeltaLakeOptions;
+  /** Set for Fabric SQL connections. user is unused for them. */
+  fabric?: FabricOptions;
 }
 
 /** A saved connection as the API returns it: never with its password. */

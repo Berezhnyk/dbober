@@ -17,6 +17,16 @@ jobs:
         options: >-
           --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -proot"
           --health-interval 5s --health-timeout 5s --health-retries 30
+      # Stands in for a Fabric SQL endpoint: the same protocol and mostly the same SQL.
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Dbober_test_1
+        ports: ["1433:1433"]
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Dbober_test_1 -Q 'SELECT 1'"
+          --health-interval 5s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -39,6 +49,7 @@ jobs:
         env:
           DBOBER_TEST_MYSQL: root:root@127.0.0.1:3306
           DBOBER_TEST_AZURITE: 127.0.0.1
+          DBOBER_TEST_MSSQL: sa:Dbober_test_1@127.0.0.1:1433
       - run: pnpm build
 
   docker:

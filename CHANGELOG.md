@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Microsoft Fabric connections.** The new **Fabric SQL** connection type reads a lakehouse through its SQL analytics endpoint, or a warehouse, in T-SQL. Fabric's own engine does the work, so a lakehouse table that takes minutes as Delta files (many files, many deletion vectors) opens like any other. Sign in with the Azure CLI or a service principal. It is read-only, and works in queries, projects, reports, the assistant and the MCP server. See the README's Microsoft Fabric section.
+
 ## 0.4.8
 
 ### Added

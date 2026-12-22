@@ -51,6 +51,7 @@ export const PATHS = {
   project: "M2.5 5h11v8h-11zM6 5V3.5h4V5M2.5 8.5h11",
   chat: "M2.5 3h11v7.5H7L4 13v-2.5H2.5z",
   chart: "M2.5 2.5v11h11M5 10.5 7.5 7.5 9.5 9l3-4",
+  warehouse: "M2 13.5V6l6-3.5L14 6v7.5M4.5 13.5V8h7v5.5M4.5 10.75h7M4.5 13.5h7",
   layers: "M8 2 14 5 8 8 2 5zM2 8l6 3 6-3M2 11l6 3 6-3",
   report: "M3.5 2h9v12h-9zM5.5 11V9M8 11V6.5M10.5 11V8",
   logs: "M3 2.5h10v11H3zM5.5 5.5h.01M7.5 5.5h3M5.5 8h.01M7.5 8h3M5.5 10.5h.01M7.5 10.5h3",

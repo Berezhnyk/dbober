@@ -20,7 +20,7 @@ import type { SqlEngines } from "./engines.ts";
 import { agentQueries, STOPPED_TEXT } from "./agent-queries.ts";
 import { log } from "./log.ts";
 import { DbError, toDbError } from "./mysql.ts";
-import { firstKeyword, isReadOnly, splitStatements, statementKind, stripComments } from "./sql.ts";
+import { dialectOf, firstKeyword, mayRead, splitStatements, statementKind, stripComments } from "./sql.ts";
 import type { Store } from "./store.ts";
 import type { ResultSet } from "./types.ts";
 
@@ -39,7 +39,7 @@ export interface AgentDeps {
 
 const USER: AgentUser = { id: "local", name: "You", roles: ["admin"] };
 
-const SYSTEM_PROMPT = `You are DBober's database assistant. DBober is a web client for MySQL databases, Delta Lake tables and Azure Storage accounts. The person you talk to is a developer or DBA working with their own data.
+const SYSTEM_PROMPT = `You are DBober's database assistant. DBober is a web client for MySQL databases, Delta Lake tables, Microsoft Fabric lakehouses and Azure Storage accounts. The person you talk to is a developer or DBA working with their own data.
 
 How to work:
 - Saved connections are identified by id. Start with list_connections when you do not know which one is meant; the screen context usually tells you the connection and database the person has open.
@@ -56,6 +56,11 @@ Delta Lake connections (type "delta" in list_connections) are read-only lakes qu
 - describe_table shows the Delta version, partition columns and the table path. delta_history lists the commits (version, time, operation, metrics). To read an older state, query FROM delta_scan('<path>', version => N) or delta_scan('<path>', timestamp => TIMESTAMPTZ '2026-01-01 00:00:00+00').
 - Filter on partition columns when you can: Delta skips whole files for them.
 
+Fabric SQL connections (type "fabric" in list_connections) are read-only lakehouses or warehouses in Microsoft Fabric, queried with T-SQL:
+- list_databases lists the schemas of the one lakehouse the connection names. Write tables as schema.table; only dbo may be left out.
+- Write T-SQL, not MySQL: [brackets] for identifiers, SELECT TOP (100) instead of LIMIT, OFFSET ... FETCH NEXT with an ORDER BY for pages, DATEADD / DATEDIFF / DATETRUNC and CAST(x AS date) for dates, STRING_AGG. No recursive CTEs, FOR XML, or EXPLAIN.
+- Only SELECT, WITH and DECLARE run; execute_statement is refused. Tables can be huge: select the columns you need and filter, on the date column when there is one.
+
 Azure Storage connections (type "azure-storage" in list_connections) have no SQL:
 - Start with list_storage to see the account's tables, blob containers and queues.
 - Tables: query_entities with an OData filter (PartitionKey eq 'x' and Age gt 30); filtering on PartitionKey (and RowKey) is fast, other properties scan the table. Look at a few entities before writing, since every entity can have different properties. Change data with save_entity (prefer mode "merge" for edits, so properties you do not send keep their values and types) and delete_entity.
@@ -67,16 +72,18 @@ Azure Storage connections (type "azure-storage" in list_connections) have no SQL
 export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }: Pick<AgentDeps, "store" | "db" | "azure" | "agentMaxRows" | "queryTimeoutMs">) {
   const connectionName = (id: string) => db.connection(id).name;
   const isDelta = (id: string) => db.delta.isDelta(id);
+  /** Unknown connections count as MySQL: the engine reports them. */
+  const dialect = (id: string) => dialectOf(isDelta(id) ? "delta" : store.getConnection(id)?.kind);
   const errorText = (id: string, error: unknown) => {
     log.failed(error);
     const e = toDbError(error);
-    let delta = false;
+    let engine = "MySQL";
     try {
-      delta = isDelta(id);
+      engine = { mysql: "MySQL", duckdb: "DuckDB (Delta Lake)", tsql: "Fabric SQL" }[dialect(id)];
     } catch {
       /* unknown connection */
     }
-    return `${delta ? "DuckDB (Delta Lake)" : "MySQL"} error${e.code ? ` ${e.code}` : ""}: ${e.message}`;
+    return `${engine} error${e.code ? ` ${e.code}` : ""}: ${e.message}`;
   };
 
   const connectionArgs = {
@@ -86,7 +93,7 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
   const listConnections = defineTool({
     name: "list_connections",
     label: "List connections",
-    description: "List the saved connections: id, type (mysql, delta or azure-storage), name, host, lake location or storage account, default database and whether the connection is read-only. Passwords and keys are never included.",
+    description: "List the saved connections: id, type (mysql, delta, fabric or azure-storage), name, host, lake location or storage account, default database and whether the connection is read-only. Passwords and keys are never included.",
     readOnly: true,
     parameters: Type.Object({}),
     execute: () => {
@@ -98,7 +105,7 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
         name: c.name,
         host: c.kind === "azure-storage" ? (c.azure?.accountName ?? "from connection string") : c.kind === "delta" ? (c.delta?.location ?? "") : `${c.host}:${c.port}`,
         user: c.kind === "mysql" ? c.user : "",
-        database: c.database ?? "",
+        database: c.database ?? c.fabric?.database ?? "",
         read_only: c.readOnly ? "yes" : "no",
         tags: c.tags.join(", "),
       }));
@@ -111,7 +118,7 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
               title: "Connections",
               columns: [
                 { key: "name", label: "Name" },
-                { key: "type", label: "Type", format: "badge", tones: { mysql: "neutral", "azure-storage": "info", delta: "success" } },
+                { key: "type", label: "Type", format: "badge", tones: { mysql: "neutral", "azure-storage": "info", delta: "success", fabric: "success" } },
                 { key: "host", label: "Host / account" },
                 { key: "user", label: "User" },
                 { key: "database", label: "Database" },
@@ -139,7 +146,7 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
   const listTables = defineTool({
     name: "list_tables",
     label: "List tables",
-    description: "List tables and views in a database with engine, estimated row count and comment.",
+    description: "List tables and views in a database (a schema on Delta Lake and Fabric) with engine, estimated row count and comment.",
     readOnly: true,
     parameters: Type.Object({ ...connectionArgs, database: Type.String() }),
     execute: async ({ connection_id, database }) => {
@@ -239,10 +246,10 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
       sql: Type.String({ description: "A single read-only statement." }),
     }),
     execute: async ({ connection_id, database, sql }, ctx) => {
-      const statements = splitStatements(sql);
+      const statements = splitStatements(sql, dialect(connection_id));
       if (statements.length !== 1) return { text: "Send exactly one statement per call.", isError: true };
       // Delta Lake connections check statements themselves (DuckDB SQL), and only ever read.
-      if (!isDelta(connection_id) && !isReadOnly(sql)) return { text: "That statement changes data or schema. Use execute_statement for it.", isError: true };
+      if (!mayRead(sql, dialect(connection_id))) return { text: "That statement changes data or schema. Use execute_statement for it.", isError: true };
       ctx.progress("Running…");
       const query = agentQueries.start(ctx.toolCallId, ctx.signal);
       try {

@@ -2,10 +2,12 @@
 import type { SQLNamespace } from "@codemirror/lang-sql";
 import { computed, onMounted, ref, shallowRef, watch } from "vue";
 import { ApiError, api, type HistoryEntry, type ResultSet, type SavedQuery } from "../lib/api.ts";
+import { defaultSchema } from "../lib/dialect.ts";
 import { toCsv, toJson } from "../lib/export.ts";
 import { askAi, connectionById, errorText, loadDatabases, loadSchema, refreshSchema, saveFile, schemaVersion, state, toast, type Tab } from "../lib/state.ts";
 import DataGrid from "./DataGrid.vue";
 import Icon from "./Icon.vue";
+import { dialectOf } from "../../../server/src/sql.ts";
 import SqlEditor from "./SqlEditor.vue";
 
 const props = defineProps<{ tab: Tab }>();
@@ -34,7 +36,7 @@ const current = computed(() => results.value[resultIndex.value]);
 onMounted(() => {
   void loadDatabases(props.tab.connectionId);
   if (!props.tab.database && connection.value?.database) props.tab.database = connection.value.database;
-  if (!props.tab.database && connection.value?.kind === "delta") props.tab.database = "main";
+  props.tab.database ||= defaultSchema(connection.value?.kind);
 });
 
 watch(
@@ -82,7 +84,7 @@ async function cancel() {
   if (!running.value) return;
   try {
     await api.cancel(props.tab.connectionId, running.value);
-    toast(connection.value?.kind === "delta" ? "Stopping the query." : "Asked MySQL to stop the query.");
+    toast(connection.value?.kind === "mysql" ? "Asked MySQL to stop the query." : "Stopping the query.");
   } catch (e) {
     toast(errorText(e), "danger");
   }
@@ -199,7 +201,7 @@ defineExpose({ runCurrent, runAll });
     <div class="query__main">
       <div class="query__panes">
         <div class="query__editor" :style="{ height: `${split}%` }">
-          <SqlEditor ref="editor" v-model="tab.sql!" :schema="schema" :dialect="connection?.kind === 'delta' ? 'duckdb' : 'mysql'" @run="(sql, mode) => run(mode === 'all' ? tab.sql ?? '' : sql)" />
+          <SqlEditor ref="editor" v-model="tab.sql!" :schema="schema" :dialect="dialectOf(connection?.kind)" @run="(sql, mode) => run(mode === 'all' ? tab.sql ?? '' : sql)" />
         </div>
         <div class="query__divider" role="separator" aria-orientation="horizontal" @pointerdown="startSplit" />
         <div class="query__results">
