@@ -278,10 +278,11 @@ export type LogLevel = "info" | "warn" | "error";
 
 /**
  * - "slow": a query or call over the limit. "failed": one that failed, with a message shown.
+ * - "stopped": a query someone stopped, or a count nobody waited for.
  * - "exception": a bug or crash. "silent": an error DBober worked around without saying so.
  * - "ui": an error in the page. "server": what the server printed.
  */
-export type LogKind = "slow" | "failed" | "exception" | "silent" | "ui" | "server";
+export type LogKind = "slow" | "failed" | "stopped" | "exception" | "silent" | "ui" | "server";
 
 /** One event in DBober's log. Values and credentials are masked before it is written. */
 export interface LogEntry {

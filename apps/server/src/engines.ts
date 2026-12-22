@@ -108,9 +108,9 @@ export class SqlEngines extends MySqlService {
     return this.isDelta(id) ? this.delta.rows(id, schema, table, q) : super.rows(id, schema, table, q);
   }
 
-  /** The total of a page that came with `countLater` (Delta Lake only; MySQL pages have theirs). */
-  async countRows(id: string, schema: string, table: string, q: RowsQuery, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<number | null> {
-    return this.isDelta(id) ? this.delta.count(id, schema, table, q, options) : null;
+  /** The total of a page that came with `countLater`. */
+  override countRows(id: string, schema: string, table: string, q: RowsQuery, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<number | null> {
+    return this.isDelta(id) ? this.delta.count(id, schema, table, q, options) : super.countRows(id, schema, table, q, options);
   }
 
   override async rowChangesSql(id: string, schema: string, table: string, changes: RowChange[]): Promise<string[]> {

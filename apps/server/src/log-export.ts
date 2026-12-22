@@ -63,7 +63,7 @@ export function exportText({ log, store, version, desktop, inDocker, shellLog }:
     "",
     `DBober ${version} (${desktop ? "desktop app" : inDocker ? "Docker" : "server"}), ${process.platform} ${process.arch}, Node.js ${process.versions.node}, up ${duration(process.uptime() * 1000)}`,
     `Connections: ${[...kinds].map(([kind, n]) => `${n} ${kind}`).join(", ") || "none"}`,
-    `Events: ${entries.length}${entries[0] ? ` since ${entries[0].at}` : ""}: ${count("slow")} slow, ${count("failed")} failed, ${count("exception")} exceptions, ${count("silent")} handled silently, ${count("ui")} in the page`,
+    `Events: ${entries.length}${entries[0] ? ` since ${entries[0].at}` : ""}: ${count("slow")} slow, ${count("failed")} failed, ${count("stopped")} stopped, ${count("exception")} exceptions, ${count("silent")} handled silently, ${count("ui")} in the page`,
     `Slow means ${log.slowMs} ms or more (DBOBER_SLOW_QUERY_MS).`,
     "Values in queries and errors are replaced by ?, and passwords, keys and tokens are left out. Server, connection, database, table and column names are in here.",
   ];
@@ -161,7 +161,8 @@ export function describeSqlCall(connection: (id: string) => Connection | undefin
     if (method === "test" || method === "cancel") return { action: `${method} ${method === "test" ? "connection" : "query"}` };
     const conn = connection(String(args[0]));
     const dialect = conn?.kind === "delta" ? "duckdb" : "mysql";
-    const context: LogContext = { connection: conn?.name, dialect, action: method };
+    const options = (method === "run" ? args[2] : method === "countRows" ? args[4] : undefined) as { timeoutMs?: number } | undefined;
+    const context: LogContext = { connection: conn?.name, dialect, action: method, timeoutMs: options?.timeoutMs };
     if (method === "run") return { ...context, sql: String(args[1] ?? ""), action: undefined };
     if (method === "executeInTransaction" && Array.isArray(args[2])) return { ...context, sql: args[2].slice(0, 20).join(";\n") };
     if (TABLE_METHODS.has(method)) {

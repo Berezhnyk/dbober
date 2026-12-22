@@ -119,7 +119,17 @@ describe("the event log", () => {
     assert.equal(bug!.kind, "exception");
     assert.equal(bug!.message, "TypeError: Cannot read properties of undefined (reading 'rows')");
     assert.match(bug!.stack!, /^at /);
-    assert.equal(stopped!.level, "info");
+    assert.deepEqual([stopped!.kind, stopped!.level], ["stopped", "info"]);
+  });
+
+  test("a query the time limit ended is a failure, one a person ended is not", () => {
+    const { log } = opened();
+    const interrupted = () => new DbError("Query execution was interrupted", { code: "ER_QUERY_INTERRUPTED" });
+    log.failed(interrupted(), { durationMs: 210, timeoutMs: 200 });
+    log.failed(interrupted(), { durationMs: 90, timeoutMs: 200 });
+    log.failed(new DbError("You stopped this query.", { code: "stopped" }), { durationMs: 210, timeoutMs: 200 });
+    assert.deepEqual(log.entries().map((e) => [e.kind, e.message]), [["failed", "Stopped at the 0.2 s time limit"], ["stopped", "Query execution was interrupted"], ["stopped", "You stopped this query."]]);
+    assert.equal("timeoutMs" in log.entries()[0]!, false);
   });
 
   test("the file rotates, and a line cut short is skipped", () => {

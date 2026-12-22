@@ -5,6 +5,7 @@ import { errorText, saveFile, state, toast } from "./state.ts";
 export const LOG_KINDS: Record<LogKind, string> = {
   slow: "Slow",
   failed: "Failed",
+  stopped: "Stopped",
   exception: "Exception",
   silent: "Handled",
   ui: "Page error",

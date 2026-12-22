@@ -19,6 +19,8 @@ export interface LogContext {
   dialect?: SqlDialect;
   durationMs?: number;
   rows?: number;
+  /** The time limit it ran under. The engines say "interrupted" both for that and for a person stopping it. */
+  timeoutMs?: number;
 }
 
 interface Source {
@@ -78,12 +80,15 @@ export class EventLog {
   }
 
   /** A query or request that failed. The person or the assistant saw the message. Bugs become exceptions. */
-  failed(error: unknown, context: LogContext = {}) {
+  failed(error: unknown, context: LogContext = {}): unknown {
     if (this.wasSeen(error)) return;
     const cause = (error as { cause?: unknown })?.cause;
     if (isBug(error) || isBug(cause)) return this.record("exception", "error", isBug(error) ? error : cause, context);
-    const stopped = STOPPED.has(String((error as { code?: unknown })?.code));
-    this.record("failed", stopped ? "info" : "error", error, context);
+    const code = String((error as { code?: unknown })?.code);
+    const { timeoutMs, durationMs = 0 } = context;
+    if (!STOPPED.has(code)) return this.record("failed", "error", error, context);
+    if (code !== "stopped" && timeoutMs && durationMs >= timeoutMs) return this.write("failed", "error", `Stopped at the ${timeoutMs / 1_000} s time limit`, { ...context, code: "timeout" });
+    this.record("stopped", "info", error, context);
   }
 
   /** An error nobody planned for. Also goes to the server's output. */
@@ -128,11 +133,11 @@ export class EventLog {
       ...context,
       code: typeof code === "string" || typeof code === "number" ? String(code) : undefined,
       // A failed query's stack only shows DBober's own plumbing.
-      stack: kind === "failed" ? undefined : stackFrames((error as Error)?.stack),
+      stack: kind === "failed" || kind === "stopped" ? undefined : stackFrames((error as Error)?.stack),
     });
   }
 
-  private write(kind: LogKind, level: LogLevel, message: string, { dialect, sql, ...context }: LogContext & { code?: string; stack?: string }): LogEntry {
+  private write(kind: LogKind, level: LogLevel, message: string, { dialect, sql, timeoutMs: _, ...context }: LogContext & { code?: string; stack?: string }): LogEntry {
     const source = this.sources.getStore();
     if (source) source.noted = true;
     const entry: LogEntry = {
