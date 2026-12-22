@@ -46,10 +46,14 @@ It builds macOS (Apple Silicon and Intel, signed and notarized), Windows x64, Li
 package, and uploads the installers and `latest.json` to a **draft** GitHub Release. Installed apps see the update only once you
 publish the draft.
 
-1. Bump the version in `package.json`, `apps/*/package.json`, `VERSION` in `apps/server/src/main.ts`,
-   `apps/desktop/src-tauri/Cargo.toml` (and its entry in `Cargo.lock`) and `pkgver` in `packaging/arch/PKGBUILD`,
-   and rename the changelog's `Unreleased` section. The workflow stops if the tag and `apps/desktop/package.json` disagree.
-2. Push the tag, for example `git tag v0.4.1 && git push origin v0.4.1`.
+The `Version` workflow (`.github/workflows/version.yml`) raises the patch version after every merge into
+`main`, in every file that carries it, and gives the changelog's `Unreleased` section that version. For a new
+minor or major version, run `node apps/desktop/scripts/bump-version.mjs minor` (or `major`) in the pull
+request; the workflow then leaves the version alone.
+
+1. Wait for the `Version` workflow to finish on `main`, then pull.
+2. Tag that commit with the version it has, for example `git tag v0.4.3 && git push origin v0.4.3`. The
+   workflow stops if the tag and `apps/desktop/package.json` disagree.
 3. When the workflow is green, review the draft release and publish it.
 
 ### One-time setup
