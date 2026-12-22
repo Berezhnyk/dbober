@@ -220,7 +220,10 @@ describe("Delta Lake on the demo lake", { skip: haveExtensions ? false : "DuckDB
     let fail = false;
     service.cliToken = async () => {
       calls++;
-      if (fail) throw new Error("az login needed");
+      const failing = fail;
+      // As slow as the real CLI, so a renewal is still under way when the test goes on.
+      await new Promise((r) => setTimeout(r, 300));
+      if (failing) throw new Error("az login needed");
       return { token: `t${calls}`, expiresAt: Date.now() + lifetime };
     };
     const lake = (name: string) =>
@@ -242,8 +245,8 @@ describe("Delta Lake on the demo lake", { skip: haveExtensions ? false : "DuckDB
     assert.equal(calls, 3);
     // Run out: the next use waits for a new token, and says so when there is none.
     lifetime = 3_600_000;
-    const open = await (service as unknown as { lakes: Map<string, Promise<{ cli: { token: string; expiresAt: number }; tables: Map<string, unknown>; renewing?: Promise<void> }>> }).lakes.get(a)!;
-    // The renewal from opening may still be putting its token in DuckDB; it would undo the next line.
+    const open = await (service as unknown as { lakes: Map<string, Promise<{ cli: { token: string; expiresAt: number }; renewing?: Promise<void> }>> }).lakes.get(a)!;
+    // Let the renewal from the opening finish, or the next use would wait for that one.
     await open.renewing;
     open.cli.expiresAt = Date.now() - 1;
     fail = true;

@@ -11,6 +11,7 @@ import CommandPalette from "./components/CommandPalette.vue";
 import ConnectionDialog from "./components/ConnectionDialog.vue";
 import CreateTableDialog from "./components/CreateTableDialog.vue";
 import Icon from "./components/Icon.vue";
+import LogsDialog from "./components/LogsDialog.vue";
 import McpDialog from "./components/McpDialog.vue";
 import QueryTab from "./components/QueryTab.vue";
 import RelationsTab from "./components/RelationsTab.vue";
@@ -245,6 +246,7 @@ onBeforeUnmount(() => {
       <button class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="Back up and restore" title="Back up and restore" @click="state.backupDialog = 'export'">
         <Icon name="save" />
       </button>
+      <button class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="Logs" title="Logs: slow queries and errors" @click="state.logsDialog = true"><Icon name="logs" /></button>
       <button v-if="state.info?.authRequired && !state.info.desktop" class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="Sign out" title="Sign out" @click="logout"><Icon name="logout" /></button>
     </header>
 
@@ -348,6 +350,7 @@ onBeforeUnmount(() => {
     <AiKeysDialog v-if="state.aiKeysDialog" @close="state.aiKeysDialog = false" />
     <McpDialog v-if="state.mcpDialog" @close="state.mcpDialog = false" />
     <BackupDialog v-if="state.backupDialog" :mode="state.backupDialog" @close="state.backupDialog = null" />
+    <LogsDialog v-if="state.logsDialog" @close="state.logsDialog = false" />
     <ConnectionDialog
       v-if="state.connectionDialog"
       :connection="state.connectionDialog.mode === 'edit' ? state.connectionDialog.connection : undefined"

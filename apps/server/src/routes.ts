@@ -3,6 +3,7 @@ import { Hono, type Context } from "hono";
 import { agentQueries } from "./agent-queries.ts";
 import type { AzureStorageService } from "./azure.ts";
 import type { SqlEngines } from "./engines.ts";
+import { log } from "./log.ts";
 import { DbError, errorBody, toDbError } from "./mysql.ts";
 import type { Store } from "./store.ts";
 import type {
@@ -39,9 +40,8 @@ export function createApi({ store, db, azure, maxRows, queryTimeoutMs }: ApiDeps
   api.onError((error, c) => {
     if (error instanceof SyntaxError) return c.json({ error: "The request body is not valid JSON." }, 400);
     const e = error instanceof DbError ? error : toDbError(error);
-    if (!(error instanceof DbError) && !(error as { sqlMessage?: string }).sqlMessage && !(error as { code?: string }).code) {
-      console.error(error);
-    }
+    if (!(error instanceof DbError) && !(error as { sqlMessage?: string }).sqlMessage && !(error as { code?: string }).code) log.exception(error);
+    else log.failed(error);
     return c.json(errorBody(e), e.status as 400);
   });
 

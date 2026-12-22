@@ -29,4 +29,5 @@ DBober is a single-user tool that holds credentials to your databases and storag
 - Use a long `DBOBER_PASSWORD` (12+ characters), or the generated token.
 - Connect with database users that have only the privileges you need; a `SELECT`-only user for anything sensitive.
 - Turn off assistant access for connections whose data must not reach an AI provider, or use a local model (`LMSTUDIO_URL`, `OLLAMA_URL`).
+- Exported logs have query values, passwords and tokens masked, but they name your servers, tables and columns. Check a log before you share it.
 - Treat backup files as sensitive: they name your servers and hold your queries.

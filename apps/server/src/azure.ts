@@ -3,6 +3,7 @@ import { AzureNamedKeyCredential, AzureSASCredential, TableClient, TableServiceC
 import { ClientSecretCredential, DefaultAzureCredential, ManagedIdentityCredential, type TokenCredential } from "@azure/identity";
 import { AnonymousCredential, BlobServiceClient, StorageSharedKeyCredential } from "@azure/storage-blob";
 import { QueueServiceClient, StorageSharedKeyCredential as QueueKeyCredential, AnonymousCredential as QueueAnonymousCredential } from "@azure/storage-queue";
+import { log } from "./log.ts";
 import { DbError } from "./mysql.ts";
 import type { Store } from "./store.ts";
 import type {
@@ -119,7 +120,14 @@ export class AzureStorageService {
   /** Everything in the account, each service on its own so one failing does not hide the rest. */
   async resources(id: string): Promise<AzureResources> {
     const c = this.get(id);
-    const [tables, containers, queues] = await Promise.all([this.listTables(id), this.listContainers(id), this.listQueues(id)].map((p) => p.catch((e: unknown) => ({ error: toAzureError(e).message }))));
+    const [tables, containers, queues] = await Promise.all([this.listTables(id), this.listContainers(id), this.listQueues(id)].map((p) =>
+        p.catch((e: unknown) => {
+          const error = toAzureError(e);
+          log.failed(error, { connection: this.connection(id).name, action: "list the account" });
+          return { error: error.message };
+        }),
+      ),
+    );
     return { account: c.account, tables: tables!, containers: containers!, queues: queues! };
   }
 
@@ -644,7 +652,7 @@ export function toAzureError(error: unknown): DbError {
   if (e.statusCode === 403 && !/sign|auth/i.test(message)) message = `Access denied (${code ?? 403}): ${message}`;
   if (message.length > 600) message = `${message.slice(0, 600)}…`;
   const status = e.statusCode === 404 ? 404 : e.statusCode === 409 || e.statusCode === 412 ? 409 : 400;
-  return new DbError(message || "Azure Storage request failed", { code, status });
+  return new DbError(message || "Azure Storage request failed", { code, status, cause: error });
 }
 
 function wrap<T>(fn: () => T): T {

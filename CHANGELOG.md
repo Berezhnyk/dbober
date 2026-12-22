@@ -10,6 +10,18 @@
 
 - In project conversations, the assistant could query a connection with assistant access off by naming its id instead of its alias.
 
+## 0.4.7
+
+### Added
+
+- **Logs.** The new **Logs** button in the top bar (also in Cmd/Ctrl+K) shows slow queries, failed ones, exceptions, errors in the page, and errors DBober works around without a message. **Export logs** saves all of them as one text file, with the slowest queries on top; in the desktop app it includes the end of `server.log`. Values in queries and errors are replaced by `?`, and passwords, keys and tokens are left out. Slow means 1 second or more; change it with `DBOBER_SLOW_QUERY_MS`.
+
+## 0.4.6
+
+### Changed
+
+- **Large MySQL tables open faster.** The rows show right away instead of waiting for MySQL to count the whole table. The footer says "counting…" and then shows the exact total. Changing page or sorting no longer counts again, and a count stops when you close the table or it reaches the query timeout.
+
 ## 0.4.4
 
 ### Changed

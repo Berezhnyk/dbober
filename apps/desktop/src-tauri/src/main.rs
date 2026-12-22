@@ -235,6 +235,8 @@ async fn start_server(app: &AppHandle) -> Result<Url, String> {
             ("DBOBER_ACCESS_TOKEN", token.clone()),
             ("DBOBER_DATA_DIR", path_arg(&data_dir)),
             ("DBOBER_WEB_DIST", path_arg(&web)),
+            // Part of the log export: only this file has what a crash of the runtime printed.
+            ("DBOBER_SHELL_LOG", path_arg(&log_path)),
             ("HOST", "127.0.0.1".to_string()),
             ("PORT", port.to_string()),
             ("NODE_ENV", "production".to_string()),

@@ -37,6 +37,10 @@ export const config = {
   agentMaxRows: Number(env.DBOBER_AGENT_MAX_ROWS ?? 200),
   /** Query timeout in milliseconds. */
   queryTimeoutMs: Number(env.DBOBER_QUERY_TIMEOUT_MS ?? 60_000),
+  /** Queries and calls that take at least this long (ms) go in the event log as slow. */
+  slowQueryMs: Number(env.DBOBER_SLOW_QUERY_MS || 1_000),
+  /** The desktop shell's server.log, for the log export. */
+  shellLog: env.DBOBER_SHELL_LOG || undefined,
   /** Azure Table entities one report widget or insights query may scan before it stops and marks the result partial. */
   azureScanLimit: Number(env.DBOBER_AZURE_SCAN_LIMIT ?? 50_000),
   /** DuckDB extensions for Delta Lake (v<version>/<platform>/*.duckdb_extension). */

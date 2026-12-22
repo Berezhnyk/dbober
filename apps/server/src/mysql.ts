@@ -1,4 +1,5 @@
 import mysql, { type SqlValue, type FieldPacket, type Pool, type PoolConnection, type PoolOptions } from "mysql2/promise";
+import { log } from "./log.ts";
 import { isReadOnly, qualified, quoteId, returnsRows, splitStatements, withRowLimit } from "./sql.ts";
 import type { Store } from "./store.ts";
 import type {
@@ -28,8 +29,8 @@ export class DbError extends Error {
   readonly code?: string;
   readonly sqlState?: string;
   readonly status: number;
-  constructor(message: string, options: { code?: string; sqlState?: string; status?: number } = {}) {
-    super(message);
+  constructor(message: string, options: { code?: string; sqlState?: string; status?: number; /** The error this one explains, for the log. */ cause?: unknown } = {}) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.code = options.code;
     this.sqlState = options.sqlState;
     this.status = options.status ?? 400;
@@ -380,56 +381,29 @@ export class MySqlService {
 
   // Table data ------------------------------------------------------------------
 
+  /**
+   * A page of a table, as soon as its rows are there. InnoDB keeps no row count, so counting reads
+   * a whole index: unless this page ends the table, the total is null with `countLater` set, and
+   * countRows() finds it out.
+   */
   async rows(id: string, schema: string, table: string, q: RowsQuery): Promise<RowsPage> {
     const limit = Math.min(Math.max(q.limit ?? 100, 1), 1000);
     const offset = Math.max(q.offset ?? 0, 0);
     return this.withConnection(id, null, async (c) => {
       const columns = await this.columnsOn(c, schema, table);
       if (columns.length === 0) throw new DbError(`Table ${schema}.${table} not found`, { status: 404, code: "not_found" });
-      const names = new Set(columns.map((col) => col.name));
-      const where: string[] = [];
-      const params: unknown[] = [];
-      for (const f of q.filters ?? []) {
-        if (!names.has(f.column)) throw new DbError(`Unknown column ${f.column}`);
-        const col = quoteId(f.column);
-        switch (f.op) {
-          case "is null":
-            where.push(`${col} IS NULL`);
-            break;
-          case "is not null":
-            where.push(`${col} IS NOT NULL`);
-            break;
-          case "=":
-          case "!=":
-          case "<":
-          case ">":
-          case "<=":
-          case ">=":
-            where.push(`${col} ${f.op} ?`);
-            params.push(f.value ?? "");
-            break;
-          case "like":
-            where.push(`${col} LIKE ?`);
-            params.push(f.value ?? "");
-            break;
-          case "not like":
-            where.push(`${col} NOT LIKE ?`);
-            params.push(f.value ?? "");
-            break;
-          default:
-            throw new DbError(`Unknown filter ${String(f.op)}`);
-        }
-      }
-      const whereSql = where.length ? ` WHERE ${where.join(" AND ")}` : "";
+      const { whereSql, params } = filterSql(columns, q.filters);
       let order = "";
       if (q.orderBy) {
-        if (!names.has(q.orderBy)) throw new DbError(`Unknown column ${q.orderBy}`);
+        if (!columns.some((col) => col.name === q.orderBy)) throw new DbError(`Unknown column ${q.orderBy}`);
         order = ` ORDER BY ${quoteId(q.orderBy)} ${q.orderDir === "desc" ? "DESC" : "ASC"}`;
       }
       const from = qualified(schema, table);
       const sql = `SELECT * FROM ${from}${whereSql}${order} LIMIT ${limit} OFFSET ${offset}`;
       const [rows, fields] = await c.query({ sql, values: params, rowsAsArray: true });
-      const [countRows] = await c.query<mysql.RowDataPacket[]>({ sql: `SELECT COUNT(*) AS n FROM ${from}${whereSql}`, values: params });
+      const loaded = (rows as unknown[][]).length;
+      // A page that is not full ends the table (or the filter's matches), so the total is known.
+      const total = loaded < limit && (loaded > 0 || offset === 0) ? offset + loaded : null;
       const primaryKey = columns.filter((col) => col.key === "PRI").map((col) => col.name);
       return {
         fields: (fields as FieldPacket[]).map((f) => {
@@ -437,11 +411,51 @@ export class MySqlService {
           return { ...toField(f), nullable: column ? column.nullable : true };
         }),
         rows: (rows as unknown[][]).map((r) => r.map(toJsonValue)),
-        total: countRows[0] ? Number(countRows[0].n) : null,
+        total,
+        countLater: total == null,
         primaryKey,
         sql: mysql.format(sql, params as SqlValue[]),
       };
     });
+  }
+
+  /** Counts a table's rows, with filters. Stops in MySQL too when the signal aborts or the time is up. */
+  async countRows(id: string, schema: string, table: string, q: RowsQuery, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<number | null> {
+    const { timeoutMs, signal } = options;
+    return this.withConnection(id, null, async (c) => {
+      const columns = await this.columnsOn(c, schema, table);
+      if (columns.length === 0) throw new DbError(`Table ${schema}.${table} not found`, { status: 404, code: "not_found" });
+      const { whereSql, params } = filterSql(columns, q.filters);
+      if (signal?.aborted) throw new DbError("The count was stopped.", { code: "stopped" });
+      let killing: Promise<void> | undefined;
+      const stop = () => {
+        killing ??= this.killQuery(id, c.threadId).catch((error: unknown) => log.silent(`stop the count of ${schema}.${table}`, error));
+      };
+      const timer = timeoutMs ? setTimeout(stop, timeoutMs) : undefined;
+      signal?.addEventListener("abort", stop, { once: true });
+      try {
+        const [rows] = await c.query<mysql.RowDataPacket[]>({ sql: `SELECT COUNT(*) AS n FROM ${qualified(schema, table)}${whereSql}`, values: params });
+        return rows[0] ? Number(rows[0].n) : null;
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", stop);
+        // A late kill must not hit whatever this connection runs next.
+        await killing;
+      }
+    });
+  }
+
+  /** KILL QUERY on a connection of its own, so it works while the pool is busy. */
+  private async killQuery(id: string, threadId: number | null) {
+    if (threadId == null) return;
+    const { connectionLimit, maxIdle, idleTimeout, ...options } = this.options(this.connection(id), this.store.getPassword(id));
+    void connectionLimit, maxIdle, idleTimeout;
+    const c = await mysql.createConnection(options);
+    try {
+      await c.query(`KILL QUERY ${Number(threadId)}`);
+    } finally {
+      await c.end().catch(() => {});
+    }
   }
 
   /** The SQL for a set of row changes, as it will run. */
@@ -655,12 +669,52 @@ export function dockerHostHint(error: DbError, host: string | undefined, inDocke
   return "DBober runs in Docker, where localhost is DBober's own container. For a server on your machine use host.docker.internal; for another container, use its service name.";
 }
 
+/** The WHERE clause for the grid's column filters, with its parameters. */
+function filterSql(columns: ColumnInfo[], filters: RowsQuery["filters"]): { whereSql: string; params: unknown[] } {
+  const names = new Set(columns.map((col) => col.name));
+  const where: string[] = [];
+  const params: unknown[] = [];
+  for (const f of filters ?? []) {
+    if (!names.has(f.column)) throw new DbError(`Unknown column ${f.column}`);
+    const col = quoteId(f.column);
+    switch (f.op) {
+      case "is null":
+        where.push(`${col} IS NULL`);
+        break;
+      case "is not null":
+        where.push(`${col} IS NOT NULL`);
+        break;
+      case "=":
+      case "!=":
+      case "<":
+      case ">":
+      case "<=":
+      case ">=":
+        where.push(`${col} ${f.op} ?`);
+        params.push(f.value ?? "");
+        break;
+      case "like":
+        where.push(`${col} LIKE ?`);
+        params.push(f.value ?? "");
+        break;
+      case "not like":
+        where.push(`${col} NOT LIKE ?`);
+        params.push(f.value ?? "");
+        break;
+      default:
+        throw new DbError(`Unknown filter ${String(f.op)}`);
+    }
+  }
+  const whereSql = where.length ? ` WHERE ${where.join(" AND ")}` : "";
+  return { whereSql, params };
+}
+
 export function toDbError(error: unknown): DbError {
   if (error instanceof DbError) return error;
   const e = error as { message?: string; code?: string; sqlState?: string; errno?: number; sqlMessage?: string };
   const message = e.sqlMessage || e.message || String(error);
   const status = e.code === "ECONNREFUSED" || e.code === "ENOTFOUND" || e.code === "ETIMEDOUT" ? 502 : 400;
-  return new DbError(message, { code: e.code, sqlState: e.sqlState, status });
+  return new DbError(message, { code: e.code, sqlState: e.sqlState, status, cause: error });
 }
 
 export function errorBody(error: DbError): QueryError & { statementOffset?: number; partial?: ResultSet[] } {

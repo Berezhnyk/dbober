@@ -100,6 +100,7 @@ export const state = reactive({
   backupDialog: null as null | "export" | "import",
   aiKeysDialog: false,
   mcpDialog: false,
+  logsDialog: false,
   createTableDialog: null as null | { connectionId: string; database: string },
   createAzureDialog: null as null | { connectionId: string; kind: AzureKind },
   /** A message for the assistant, sent by a button somewhere in the app ("Explain", "Fix with AI"). */

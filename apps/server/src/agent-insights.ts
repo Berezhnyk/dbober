@@ -16,6 +16,7 @@ import {
 import { agentQueries, STOPPED_TEXT } from "./agent-queries.ts";
 import { projectAccessHook } from "./assistant-access.ts";
 import type { PasswordAuth } from "./auth.ts";
+import { log } from "./log.ts";
 import { DbError, toDbError, type MySqlService } from "./mysql.ts";
 import { formatItem, KNOWLEDGE_KINDS, type KnowledgeService } from "./knowledge.ts";
 import { diffLines, withContext } from "./diff.ts";
@@ -122,6 +123,7 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
   const project = (user: AgentUser) => projects.project(projectOf(user));
   const connectionArg = Type.String({ description: "Connection alias from the project (see the semantic model or list_project_connections)." });
   const fail = (error: unknown) => {
+    log.failed(error);
     const e = toDbError(error);
     return { text: `${e.code && e.code !== "error" ? `${e.code}: ` : ""}${e.message}`, isError: true };
   };

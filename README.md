@@ -260,7 +260,14 @@ All settings are environment variables; see [.env.example](.env.example).
 | `DBOBER_MAX_ROWS` | 5000 | Rows a query returns to the UI. |
 | `DBOBER_AGENT_MAX_ROWS` | 200 | Rows the assistant can fetch per query. |
 | `DBOBER_QUERY_TIMEOUT_MS` | 60000 | Query timeout. |
+| `DBOBER_SLOW_QUERY_MS` | 1000 | Queries and calls that take at least this long are logged as slow. `0` logs every one. |
 | `DBOBER_AZURE_SCAN_LIMIT` | 50000 | Azure Table entities one report widget or insights query reads before it stops and marks the result partial. |
+
+### Logs
+
+**Logs** in the top bar shows what went wrong or took long: slow queries, failed ones, exceptions, errors in the page, and errors DBober works around without a message. **Export logs** saves everything as one text file to read or attach to an issue.
+
+The log is in `logs/` in the data folder, 6 MB at most. Values in queries and error messages are replaced by `?`, and passwords, keys and tokens are left out, before a line is written. Names of servers, connections, databases, tables and columns stay, so check the file before you share it.
 
 ## Security
 

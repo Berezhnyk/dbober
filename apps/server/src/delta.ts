@@ -10,6 +10,7 @@ import type { DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
 import { azureCliToken, type CliToken } from "./azure-cli.ts";
 import { createAzureLister, eachLimited, type AzureLister } from "./delta-azure.ts";
 import { DUCKDB_VERSION, duckPlatform, fetchExtensions, haveExtensions } from "./duckdb-extensions.ts";
+import { log } from "./log.ts";
 import { DbError, toJsonValue } from "./mysql.ts";
 import { firstKeyword, splitStatements, stripComments } from "./sql.ts";
 import type { Store } from "./store.ts";
@@ -200,7 +201,7 @@ export class DeltaService {
         // The Azure SDK reads the token from this same object.
         Object.assign(lake.cli!, cli);
       })().finally(() => (lake.renewing = undefined));
-      lake.renewing.catch(() => undefined);
+      lake.renewing.catch((error: unknown) => log.silent("renew the Azure sign-in", error));
     }
     if (left > 30_000) return;
     try {
@@ -315,7 +316,10 @@ export class DeltaService {
     try {
       return await this.sharedCliToken();
     } catch (error) {
-      if (chain.includes("env") && process.env.AZURE_CLIENT_ID && process.env.AZURE_TENANT_ID) return undefined;
+      if (chain.includes("env") && process.env.AZURE_CLIENT_ID && process.env.AZURE_TENANT_ID) {
+        log.silent("sign in with the Azure CLI (using AZURE_* instead)", error);
+        return undefined;
+      }
       throw error;
     }
   }
@@ -448,6 +452,7 @@ export class DeltaService {
           settle.resolve();
         } catch (error) {
           lake.failedViews.add(k);
+          log.silent(`set up the view of ${t.schema}.${t.name}`, error);
           settle.reject(toDeltaError(error));
         }
       };
@@ -582,8 +587,9 @@ export class DeltaService {
       try {
         const columns = await withInstance(lake.instance, (c) => describe(c, schema, t.name, []));
         t.columns = columns.map(({ name, type, key, nullable }) => ({ name, type, key, nullable }));
-      } catch {
+      } catch (error) {
         // A table that cannot be read is listed without columns.
+        log.silent(`read the columns of ${schema}.${t.name}`, error);
       }
     });
     return { schema, tables: out, foreignKeys: [] };
@@ -965,7 +971,7 @@ function toDeltaError(error: unknown): DbError {
     );
   }
   const [, kind] = /^([A-Za-z ]+ Error):/.exec(message) ?? [];
-  return new DbError(message.replace(/\n+LINE \d+:[\s\S]*$/, "").trim(), { code: kind?.toLowerCase().replaceAll(" ", "_") });
+  return new DbError(message.replace(/\n+LINE \d+:[\s\S]*$/, "").trim(), { code: kind?.toLowerCase().replaceAll(" ", "_"), cause: error });
 }
 
 async function runRead(c: DuckDBConnection, sql: string, maxRows: number, connectionName: string): Promise<ResultSet> {
