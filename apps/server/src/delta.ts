@@ -64,18 +64,35 @@ interface LakeTable {
   path: string;
 }
 
+/** A table's view: made in the background, or right away for whoever needs it first. */
+interface TableView {
+  /** Settles when the view is there, or failed (with why). */
+  done: Promise<void>;
+  /** Makes the view now, if nobody did yet. */
+  start: () => Promise<void>;
+}
+
 interface Lake {
   instance: DuckDBInstance;
+  /**
+   * A second DuckDB for table previews. It only runs SQL that DBober writes, so its settings stay
+   * unlocked: a preview turns Parquet prefetching off where that saves downloading whole files.
+   */
+  preview: DuckDBInstance;
   location: string;
   options: DeltaLakeOptions;
   tables: Map<string, LakeTable>;
   discoveredAt: number;
-  /** When the storage sign-in (an Azure CLI token) runs out; the lake is reopened before then. */
-  expiresAt?: number;
+  /** The Azure CLI token the lake is signed in with, replaced in place before it runs out. */
+  cli?: CliToken;
+  /** A new token being fetched. */
+  renewing?: Promise<void>;
+  /** Not before this time: when to ask for a new token again. */
+  renewAfter: number;
   /** Lists Azure folders with the Azure SDK (DuckDB's listing fails on OneLake). */
   azure?: AzureLister;
-  /** Per table (schema.name key): its view being created in the background, failing with why. */
-  views: Map<string, Promise<void>>;
+  /** Per table (schema.name key). */
+  views: Map<string, TableView>;
   /** Tables whose view failed; the next discovery tries again. */
   failedViews: Set<string>;
   /** Skip creating views (a connection test only lists tables). */
@@ -104,6 +121,17 @@ function duck(): Promise<DuckApi> {
   return duckApi;
 }
 
+/** A new token is fetched when the current one has less than this left. */
+const RENEW_BEFORE_MS = 5 * 60_000;
+/** Lakes opened within this time of each other share one Azure CLI token. */
+const SHARE_TOKEN_MS = 60_000;
+/** Views made at the same time in the background, leaving room for what the person opens. */
+const BACKGROUND_VIEWS = 2;
+/** Rows per file from which a preview reads the first pages instead of whole row groups. */
+const LARGE_FILE_ROWS = 250_000;
+/** Opening a lake or a table slower than this is logged with where the time went. */
+const SLOW_MS = 2_000;
+
 /** Statement types that may run (DuckDB's StatementType: SELECT = 1, EXPLAIN = 4). */
 const READ_STATEMENTS = new Set([1, 4]);
 /** First words of statements that only read. EXPLAIN is checked on what it explains. */
@@ -117,8 +145,7 @@ export class DeltaService {
   private readonly lakes = new Map<string, Promise<Lake>>();
   private readonly running = new Map<string, { c: DuckDBConnection; stopped: boolean }>();
   private downloading?: Promise<unknown>;
-  /** Sign-in expiry per open lake, checked without awaiting it. */
-  private expiry = new Map<string, number>();
+  private sharedToken?: { at: number; token: Promise<CliToken> };
   /** Gets an Azure CLI token; replaceable in tests. */
   cliToken: () => Promise<CliToken> = () => azureCliToken();
 
@@ -140,33 +167,56 @@ export class DeltaService {
 
   // Lakes -------------------------------------------------------------------------
 
-  private lake(id: string): Promise<Lake> {
-    const expiresAt = this.expiry.get(id);
-    if (expiresAt !== undefined && expiresAt - 5 * 60_000 < Date.now()) {
-      // The token is about to run out: open the lake again with a fresh one.
-      const old = this.lakes.get(id);
-      this.lakes.delete(id);
-      this.expiry.delete(id);
-      void old?.then((l) => l.instance.closeSync()).catch(() => undefined);
-    }
-    let lake = this.lakes.get(id);
-    if (!lake) {
+  private async lake(id: string): Promise<Lake> {
+    let opening = this.lakes.get(id);
+    if (!opening) {
       const conn = this.connection(id);
-      lake = this.open(conn.delta!, this.store.getPassword(id));
-      lake.then(
-        (l) => l.expiresAt !== undefined && this.expiry.set(id, l.expiresAt),
-        () => this.lakes.delete(id),
-      );
-      this.lakes.set(id, lake);
+      opening = this.open(conn.delta!, this.store.getPassword(id));
+      const mine = opening;
+      mine.catch(() => {
+        if (this.lakes.get(id) === mine) this.lakes.delete(id);
+      });
+      this.lakes.set(id, opening);
     }
+    const lake = await opening;
+    await this.renew(lake);
     return lake;
+  }
+
+  /**
+   * Replaces a token that is about to run out, keeping the lake and its views. While the old token
+   * still works nobody waits for the new one.
+   */
+  private async renew(lake: Lake): Promise<void> {
+    if (!lake.cli) return;
+    const left = lake.cli.expiresAt - Date.now();
+    if (left > RENEW_BEFORE_MS) return;
+    if (!lake.renewing && (left <= 0 || Date.now() >= lake.renewAfter)) {
+      lake.renewAfter = Date.now() + 60_000;
+      lake.renewing = (async () => {
+        const cli = await this.cliToken();
+        const sql = secretStatement(lake.options, lake.location, undefined, undefined, cli.token)!.replace(/^CREATE SECRET/, "CREATE OR REPLACE SECRET");
+        for (const instance of [lake.instance, lake.preview]) await withInstance(instance, (c) => c.run(sql));
+        // The Azure SDK reads the token from this same object.
+        Object.assign(lake.cli!, cli);
+      })().finally(() => (lake.renewing = undefined));
+      lake.renewing.catch(() => undefined);
+    }
+    if (left > 30_000) return;
+    try {
+      await lake.renewing;
+    } catch (error) {
+      throw toDeltaError(error);
+    }
   }
 
   async forget(id: string) {
     const lake = this.lakes.get(id);
     this.lakes.delete(id);
-    this.expiry.delete(id);
-    if (lake) (await lake.catch(() => undefined))?.instance.closeSync();
+    // The person may have signed in as someone else.
+    this.sharedToken = undefined;
+    const open = await lake?.catch(() => undefined);
+    if (open) closeLake(open);
   }
 
   async closeAll() {
@@ -179,37 +229,79 @@ export class DeltaService {
     const location = this.checkLocation(options);
     const extensionDir = this.config.extensionDir;
     if (!haveExtensions(extensionDir)) await this.fetchExtensions();
-    const instance = await DuckDBInstance.create(":memory:", {
-      extension_directory: extensionDir,
-      autoinstall_known_extensions: "false",
-      autoload_known_extensions: "false",
-      allow_community_extensions: "false",
-      memory_limit: this.config.memoryLimit,
-      threads: String(this.config.threads),
-    });
-    let cli: CliToken | undefined;
+    const started = performance.now();
+    const marks: string[] = [];
+    let last = started;
+    const mark = (what: string) => {
+      const now = performance.now();
+      marks.push(`${what} ${seconds(now - last)}`);
+      last = now;
+    };
+    const signIn = this.azureCliSignIn(options);
+    signIn.catch(() => undefined);
+    const instances: DuckDBInstance[] = [];
     try {
-      cli = await this.azureCliSignIn(options);
-      const c = await instance.connect();
-      try {
-        for (const ext of ["delta", ...STORAGE_EXTENSIONS[options.storage]]) await c.run(`LOAD ${ext}`);
-        const secretSql = secretStatement(options, location, secret, this.duckChain(), cli?.token);
-        if (secretSql) await c.run(secretSql);
-        const allowed = [location, ...(options.tables ?? []).map((t) => tablePath(location, t.path, options.storage))].map((p) => (p.endsWith("/") ? p : `${p}/`));
-        await c.run(`SET allowed_directories = [${allowed.map(literal).join(", ")}]`);
-        await c.run("SET enable_external_access = false");
-        await c.run("SET lock_configuration = true");
-      } finally {
-        c.closeSync();
+      // The Azure CLI takes a second or more to answer; DuckDB starts meanwhile.
+      const start = async () => {
+        const instance = await DuckDBInstance.create(":memory:", {
+          extension_directory: extensionDir,
+          autoinstall_known_extensions: "false",
+          autoload_known_extensions: "false",
+          allow_community_extensions: "false",
+          memory_limit: this.config.memoryLimit,
+          threads: String(this.config.threads),
+        });
+        instances.push(instance);
+        await withInstance(instance, async (c) => {
+          for (const ext of ["delta", ...STORAGE_EXTENSIONS[options.storage]]) await c.run(`LOAD ${ext}`);
+        });
+        return instance;
+      };
+      const instance = await start();
+      const preview = await start();
+      mark("DuckDB");
+      const cli = await signIn;
+      if (cli) mark("Azure sign-in");
+      const secretSql = secretStatement(options, location, secret, this.duckChain(), cli?.token);
+      const allowed = [location, ...(options.tables ?? []).map((t) => tablePath(location, t.path, options.storage))].map((p) => (p.endsWith("/") ? p : `${p}/`));
+      for (const i of instances) {
+        await withInstance(i, async (c) => {
+          if (secretSql) await c.run(secretSql);
+          await c.run(`SET allowed_directories = [${allowed.map(literal).join(", ")}]`);
+          await c.run("SET enable_external_access = false");
+          if (i === instance) await c.run("SET lock_configuration = true");
+        });
       }
-      const lake: Lake = { instance, location, options, tables: new Map(), discoveredAt: 0, expiresAt: cli?.expiresAt, views: new Map(), failedViews: new Set(), listOnly };
-      if (options.storage === "azure") lake.azure = createAzureLister(options, location, secret, cli);
+      const lake: Lake = {
+        instance,
+        preview,
+        location,
+        options,
+        tables: new Map(),
+        discoveredAt: 0,
+        cli: cli && { ...cli },
+        renewAfter: 0,
+        views: new Map(),
+        failedViews: new Set(),
+        listOnly,
+      };
+      if (options.storage === "azure") lake.azure = createAzureLister(options, location, secret, lake.cli);
       await this.discover(lake);
+      mark(`listing ${lake.tables.size} tables`);
+      const total = performance.now() - started;
+      if (total > SLOW_MS) console.log(`Opened the Delta lake ${location} in ${seconds(total)} (${marks.join(", ")})`);
       return lake;
     } catch (error) {
-      instance.closeSync();
+      this.sharedToken = undefined;
+      for (const instance of instances) instance.closeSync();
       throw toDeltaError(error);
     }
+  }
+
+  /** One `az` run for lakes opened together (the app reopens every expanded connection at start). */
+  private sharedCliToken(): Promise<CliToken> {
+    if (!this.sharedToken || Date.now() - this.sharedToken.at > SHARE_TOKEN_MS) this.sharedToken = { at: Date.now(), token: this.cliToken() };
+    return this.sharedToken.token;
   }
 
   /**
@@ -221,7 +313,7 @@ export class DeltaService {
     const chain = (this.config.azureChain ?? "").split(";").map((s) => s.trim());
     if (chain[0] !== "cli") return undefined;
     try {
-      return await this.cliToken();
+      return await this.sharedCliToken();
     } catch (error) {
       if (chain.includes("env") && process.env.AZURE_CLIENT_ID && process.env.AZURE_TENANT_ID) return undefined;
       throw error;
@@ -340,41 +432,41 @@ export class DeltaService {
     // table. So the tables are listed right away, and views are made in the background, a few at a
     // time; whatever needs a table waits for its view (see ready()).
     const pending = [...found.entries()].filter(([k, t]) => previous.get(k)?.path !== t.path || !lake.views.has(k) || lake.failedViews.has(k));
-    const queue: Array<() => Promise<void>> = [];
     for (const [k, t] of pending) {
-      let start!: () => Promise<void>;
-      const view = new Promise<void>((resolveView, rejectView) => {
-        start = async () => {
-          try {
-            const vc = await lake.instance.connect();
-            try {
-              await vc.run(`CREATE OR REPLACE VIEW ${ident(t.schema)}.${ident(t.name)} AS SELECT * FROM delta_scan(${literal(t.path)})`);
-            } finally {
-              vc.closeSync();
-            }
-            lake.failedViews.delete(k);
-            resolveView();
-          } catch (error) {
-            lake.failedViews.add(k);
-            rejectView(toDeltaError(error));
-          }
-        };
-      });
-      view.catch(() => undefined);
-      lake.views.set(k, view);
-      queue.push(start);
+      let settle!: { resolve: () => void; reject: (error: unknown) => void };
+      const done = new Promise<void>((resolve, reject) => (settle = { resolve, reject }));
+      done.catch(() => undefined);
+      let started = false;
+      const start = async () => {
+        if (started) return done.catch(() => undefined);
+        started = true;
+        try {
+          await withInstance(lake.instance, (vc) =>
+            vc.run(`CREATE OR REPLACE VIEW ${ident(t.schema)}.${ident(t.name)} AS SELECT * FROM delta_scan(${literal(t.path)})`),
+          );
+          lake.failedViews.delete(k);
+          settle.resolve();
+        } catch (error) {
+          lake.failedViews.add(k);
+          settle.reject(toDeltaError(error));
+        }
+      };
+      lake.views.set(k, { done, start });
     }
-    void eachLimited(queue, 6, (start) => start());
+    const queue = pending.map(([k]) => lake.views.get(k)!);
+    void eachLimited(queue, BACKGROUND_VIEWS, (view) => view.start());
   }
 
-  /** Waits for the views a statement needs: one table's, or (no table given) all of them. */
+  /** Waits for the views a statement needs, ahead of the background queue: one table's, or (no table given) all of them. */
   private async ready(lake: Lake, schema?: string, table?: string): Promise<void> {
     if (schema !== undefined && table !== undefined) {
-      await lake.views.get(key(schema, table));
+      const view = lake.views.get(key(schema, table));
+      await view?.start();
+      await view?.done;
       return;
     }
     // A failed view only fails statements that use it, so wait for all and ignore failures here.
-    await Promise.all([...lake.views.values()].map((v) => v.catch(() => undefined)));
+    await eachLimited([...lake.views.values()], 6, (view) => view.start());
   }
 
   private async withConnection<T>(id: string, fn: (c: DuckDBConnection, lake: Lake) => Promise<T>): Promise<T> {
@@ -403,6 +495,8 @@ export class DeltaService {
     if (!input.delta) throw new DbError("Missing Delta Lake settings.");
     const secret = input.password ?? (savedId ? this.store.getPassword(savedId) : undefined);
     const started = performance.now();
+    // A test should see the current sign-in, not one from a minute ago.
+    this.sharedToken = undefined;
     const lake = await this.open(input.delta, secret, true);
     try {
       const latencyMs = Math.round(performance.now() - started);
@@ -416,7 +510,7 @@ export class DeltaService {
         warnings: n ? undefined : ["No Delta tables found. Check the location, the search depth, or list tables by hand."],
       };
     } finally {
-      lake.instance.closeSync();
+      closeLake(lake);
     }
   }
 
@@ -480,19 +574,19 @@ export class DeltaService {
   /** Delta has no foreign keys: tables and columns only. */
   async relations(id: string, schema: string): Promise<Relations> {
     const tables = (await this.tables(id, schema)).map((t) => t.name);
-    return this.withConnection(id, async (c, lake) => {
-      await this.ready(lake);
-      const out: Relations["tables"] = [];
-      for (const name of tables) {
-        try {
-          const columns = await describe(c, schema, name, []);
-          out.push({ name, type: "table", columns: columns.map(({ name, type, key, nullable }) => ({ name, type, key, nullable })) });
-        } catch {
-          out.push({ name, type: "table", columns: [] });
-        }
+    const lake = await this.lake(id);
+    await this.ready(lake);
+    const out: Relations["tables"] = tables.map((name) => ({ name, type: "table", columns: [] }));
+    // Describing a table reads its log again, so a few at a time.
+    await eachLimited(out, 6, async (t) => {
+      try {
+        const columns = await withInstance(lake.instance, (c) => describe(c, schema, t.name, []));
+        t.columns = columns.map(({ name, type, key, nullable }) => ({ name, type, key, nullable }));
+      } catch {
+        // A table that cannot be read is listed without columns.
       }
-      return { schema, tables: out, foreignKeys: [] };
     });
+    return { schema, tables: out, foreignKeys: [] };
   }
 
   /** The table's commits, newest first. `before` pages to older ones. */
@@ -556,7 +650,7 @@ export class DeltaService {
     const text = script.toLowerCase();
     const used = [...lake.tables.values()].filter((t) => mentions(text, t.name.toLowerCase()) && (t.schema === "main" || t.schema === database || mentions(text, t.schema.toLowerCase())));
     if (used.length === 0) return this.ready(lake);
-    await Promise.all(used.map((t) => lake.views.get(key(t.schema, t.name))?.catch(() => undefined)));
+    await Promise.all(used.map((t) => lake.views.get(key(t.schema, t.name))?.start()));
   }
 
   private stop(run: { c: DuckDBConnection; stopped: boolean }) {
@@ -571,72 +665,149 @@ export class DeltaService {
     return true;
   }
 
+  /**
+   * A page of a table, as soon as its rows are there. The total comes along when the table's log
+   * has it; otherwise it is null with `countLater` set, and count() finds it out.
+   */
   async rows(id: string, schema: string, table: string, q: RowsQuery): Promise<RowsPage> {
-    const { table: t } = await this.lakeTable(id, schema, table);
+    const { lake, table: t } = await this.lakeTable(id, schema, table, false);
     const limit = Math.min(Math.max(q.limit ?? 100, 1), 1000);
     const offset = Math.max(q.offset ?? 0, 0);
-    return this.withConnection(id, async (c) => {
-      const asOf = q.asOf?.version != null || q.asOf?.timestamp;
-      const from = asOf ? `delta_scan(${literal(t.path)}, ${asOfArg(q.asOf!)})` : `${ident(schema)}.${ident(table)}`;
-      const types = new Map((await c.runAndReadAll(`DESCRIBE SELECT * FROM ${from}`)).getRowObjectsJson().map((r) => [String(r.column_name), String(r.column_type)]));
-      const where: string[] = [];
-      const shown: string[] = [];
-      for (const f of q.filters ?? []) {
-        const type = types.get(f.column);
-        if (!type) throw new DbError(`Unknown column ${f.column}`);
-        const col = ident(f.column);
-        const value = f.value ?? "";
-        switch (f.op) {
-          case "is null":
-          case "is not null":
-            where.push(`${col} ${f.op.toUpperCase()}`);
-            break;
-          case "=":
-          case "!=":
-          case "<":
-          case ">":
-          case "<=":
-          case ">=": {
-            const v = /^(VARCHAR|STRING|TEXT)$/i.test(type) ? literal(value) : `TRY_CAST(${literal(value)} AS ${type})`;
-            where.push(`${col} ${f.op} ${v}`);
-            break;
-          }
-          case "like":
-          case "not like":
-            where.push(`CAST(${col} AS VARCHAR) ${f.op.toUpperCase()} ${literal(value)}`);
-            break;
-          default:
-            throw new DbError(`Unknown filter ${String(f.op)}`);
+    const started = performance.now();
+    try {
+      return await withInstance(lake.preview, async (c) => {
+        const { scan, view, where } = await source(c, t, q);
+        let total: number | null = null;
+        let largeFiles = false;
+        if (!where && q.asOf?.version == null && !q.asOf?.timestamp) {
+          const log = await logTotals(c, t.path);
+          total = log.rows;
+          largeFiles = log.rowsPerFile >= LARGE_FILE_ROWS;
         }
-        shown.push(where.at(-1)!);
-      }
-      const whereSql = where.length ? ` WHERE ${where.join(" AND ")}` : "";
-      let order = "";
-      if (q.orderBy) {
-        if (!types.has(q.orderBy)) throw new DbError(`Unknown column ${q.orderBy}`);
-        order = ` ORDER BY ${ident(q.orderBy)} ${q.orderDir === "desc" ? "DESC" : "ASC"} NULLS LAST`;
-      }
-      const sql = `SELECT * FROM ${from}${whereSql}${order} LIMIT ${limit} OFFSET ${offset}`;
-      const reader = await c.runAndReadAll(sql);
-      let total: number | null = null;
-      if (!where.length && !asOf) {
-        try {
-          const r = await c.runAndReadAll(`SELECT sum(cardinality) FROM delta_list_files(${literal(t.path)})`);
-          const n = r.getRows()[0]?.[0];
-          total = n == null ? null : Number(n);
-        } catch {
-          total = null;
+        const logMs = performance.now() - started;
+        let order = "";
+        if (q.orderBy) {
+          const types = await columnTypes(c, scan);
+          if (!types.has(q.orderBy)) throw new DbError(`Unknown column ${q.orderBy}`);
+          order = ` ORDER BY ${ident(q.orderBy)} ${q.orderDir === "desc" ? "DESC" : "ASC"} NULLS LAST`;
         }
-      }
-      if (total == null) total = Number((await c.runAndReadAll(`SELECT count(*) FROM ${from}${whereSql}`)).getRows()[0]?.[0] ?? 0);
-      return {
-        fields: toFields(reader.columnNames(), reader.columnTypes().map(String)).map((f) => ({ ...f, nullable: true })),
-        rows: convertRows(reader.getRowsJson(), reader.columnTypes().map(String)),
-        total,
-        primaryKey: [],
-        sql,
-      };
-    });
+        // DuckDB normally fetches every column of a whole row group at once, on every thread: for
+        // large files that is hundreds of MB to show 100 rows. Without prefetching it reads only
+        // the first pages. Small files are quicker fetched whole, and sorting reads everything.
+        const pages = largeFiles && !order && offset + limit <= 10_000;
+        await c.run(`SET disable_parquet_prefetching = ${pages}`);
+        const rest = `${where}${order} LIMIT ${limit} OFFSET ${offset}`;
+        const reader = await c.runAndReadAll(`SELECT * FROM ${scan}${rest}`);
+        const got = reader.currentRowCount;
+        // The last page tells the total by itself.
+        if (total == null && got < limit && (got > 0 || offset === 0)) total = offset + got;
+        const ms = performance.now() - started;
+        if (ms > SLOW_MS) console.log(`Read rows of ${schema}.${table} in ${seconds(ms)} (transaction log ${seconds(logMs)}, rows ${seconds(ms - logMs)}${pages ? ", by page" : ""})`);
+        return {
+          fields: toFields(reader.columnNames(), reader.columnTypes().map(String)).map((f) => ({ ...f, nullable: true })),
+          rows: convertRows(reader.getRowsJson(), reader.columnTypes().map(String)),
+          total,
+          countLater: total == null,
+          primaryKey: [],
+          sql: `SELECT * FROM ${view}${rest}`,
+        };
+      });
+    } catch (error) {
+      throw toDeltaError(error);
+    }
+  }
+
+  /** Counts a table's rows, with filters or at an older version: this can read every file. */
+  async count(id: string, schema: string, table: string, q: RowsQuery, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<number> {
+    const { lake, table: t } = await this.lakeTable(id, schema, table, false);
+    const c = await lake.instance.connect();
+    const run = { c, stopped: false };
+    const stop = () => this.stop(run);
+    const timer = options.timeoutMs ? setTimeout(stop, options.timeoutMs) : undefined;
+    options.signal?.addEventListener("abort", stop, { once: true });
+    try {
+      const { scan, where } = await source(c, t, q);
+      if (run.stopped || options.signal?.aborted) throw new DbError("The count was stopped.", { code: "interrupted" });
+      return Number((await c.runAndReadAll(`SELECT count(*) FROM ${scan}${where}`)).getRows()[0]?.[0] ?? 0);
+    } catch (error) {
+      throw toDeltaError(error);
+    } finally {
+      if (timer) clearTimeout(timer);
+      options.signal?.removeEventListener("abort", stop);
+      c.closeSync();
+    }
+  }
+}
+
+// Table previews ----------------------------------------------------------------------
+
+async function withInstance<T>(instance: DuckDBInstance, fn: (c: DuckDBConnection) => Promise<T>): Promise<T> {
+  const c = await instance.connect();
+  try {
+    return await fn(c);
+  } finally {
+    c.closeSync();
+  }
+}
+
+function closeLake(lake: Lake) {
+  lake.instance.closeSync();
+  lake.preview.closeSync();
+}
+
+function seconds(ms: number): string {
+  return `${(ms / 1000).toFixed(1)} s`;
+}
+
+async function columnTypes(c: DuckDBConnection, from: string): Promise<Map<string, string>> {
+  return new Map((await c.runAndReadAll(`DESCRIBE SELECT * FROM ${from}`)).getRowObjectsJson().map((r) => [String(r.column_name), String(r.column_type)]));
+}
+
+/** What a preview reads: the table's files directly, so it does not wait for the table's view. */
+async function source(c: DuckDBConnection, t: LakeTable, q: RowsQuery): Promise<{ scan: string; view: string; where: string }> {
+  const asOf = q.asOf?.version != null || q.asOf?.timestamp;
+  const scan = `delta_scan(${literal(t.path)}${asOf ? `, ${asOfArg(q.asOf!)}` : ""})`;
+  const view = asOf ? scan : `${ident(t.schema)}.${ident(t.name)}`;
+  const where = q.filters?.length ? filterSql(q.filters, await columnTypes(c, scan)) : "";
+  return { scan, view, where };
+}
+
+function filterSql(filters: NonNullable<RowsQuery["filters"]>, types: Map<string, string>): string {
+  const where = filters.map((f) => {
+    const type = types.get(f.column);
+    if (!type) throw new DbError(`Unknown column ${f.column}`);
+    const col = ident(f.column);
+    const value = f.value ?? "";
+    switch (f.op) {
+      case "is null":
+      case "is not null":
+        return `${col} ${f.op.toUpperCase()}`;
+      case "=":
+      case "!=":
+      case "<":
+      case ">":
+      case "<=":
+      case ">=":
+        return `${col} ${f.op} ${/^(VARCHAR|STRING|TEXT)$/i.test(type) ? literal(value) : `TRY_CAST(${literal(value)} AS ${type})`}`;
+      case "like":
+      case "not like":
+        return `CAST(${col} AS VARCHAR) ${f.op.toUpperCase()} ${literal(value)}`;
+      default:
+        throw new DbError(`Unknown filter ${String(f.op)}`);
+    }
+  });
+  return ` WHERE ${where.join(" AND ")}`;
+}
+
+/** Row count and typical file size from the table's log. No row count when any file's is missing. */
+async function logTotals(c: DuckDBConnection, path: string): Promise<{ rows: number | null; rowsPerFile: number }> {
+  try {
+    const r = await c.runAndReadAll(`SELECT count(*), count(cardinality), sum(cardinality) FROM delta_list_files(${literal(path)})`);
+    const [files = 0, counted = 0, rows = 0] = (r.getRows()[0] ?? []).map((v) => Number(v ?? 0));
+    return { rows: files === counted ? rows : null, rowsPerFile: counted ? rows / counted : 0 };
+  } catch {
+    // Older writers leave out row counts; the table still opens.
+    return { rows: null, rowsPerFile: 0 };
   }
 }
 

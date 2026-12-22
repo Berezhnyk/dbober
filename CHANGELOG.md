@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Delta Lake tables open faster**, most of all large ones in the cloud. A table's first rows no longer download whole row groups of its large files, only the first pages of each column. The rows no longer wait for the table's view, its column details or a count: details load when Structure, History or DDL opens, and a count that has to read data (with a filter, or at an older version) runs after the rows show and stops when you move on.
+- **Delta Lakes on Azure and OneLake connect faster.** Finding the tables no longer lists every data file in them. Connections opened together share one Azure CLI sign-in, and when it runs out it is renewed in place instead of reopening the lake.
+- Opening a lake or a table that takes over 2 seconds is noted in the server log, with how long each step took.
+
 ## 0.4.3
 
 ### Added
