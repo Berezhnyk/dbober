@@ -112,7 +112,7 @@ function save() {
         <legend>Query{{ needsQuery ? "" : " (optional)" }}</legend>
         <div v-if="verifiedQueries.length" class="row knowledge-row">
           <label class="field grow">
-            <span><Icon name="verified" :size="12" /> Verified query <span class="faint">(checked by the team; used as is it shows a badge)</span></span>
+            <span class="with-icon"><Icon name="verified" :size="12" /> Verified query <span class="faint">(checked by the team; used as is it shows a badge)</span></span>
             <select v-model="w.verifiedQuery" class="select select--sm" @change="useVerified">
               <option :value="undefined">None, write my own</option>
               <option v-for="k in verifiedQueries" :key="k.id" :value="k.id">{{ k.title }}</option>
@@ -122,65 +122,51 @@ function save() {
         <QueryForm ref="form" :project="project" :params="params" :initial="w.query" @preview="(d) => (preview = d)" />
       </fieldset>
 
-      <label v-if="guidance.length" class="field">
-        <span>Based on <span class="faint">(rules, definitions and caveats this widget follows; readers see them under the report)</span></span>
+      <div v-if="guidance.length" class="field" role="group" aria-labelledby="widget-based-on">
+        <span id="widget-based-on">Based on <span class="faint">(rules, definitions and caveats this widget follows; readers see them under the report)</span></span>
         <div class="based">
           <label v-for="k in guidance" :key="k.id" class="check based__item">
             <input v-model="basedOn" type="checkbox" :value="k.id" />
             <span>{{ k.title }} <span class="faint">· {{ k.kind }}</span></span>
           </label>
         </div>
-      </label>
-
-      <div v-if="w.type === 'kpi'" class="row wrap">
-        <label class="field">
-          <span>Value column</span>
-          <input v-model="w.value" class="input input--sm mono" :placeholder="columns[0] ?? 'first column'" list="widget-columns" />
-        </label>
-        <label class="field">
-          <span>Compare with <span class="faint">(optional)</span></span>
-          <input v-model="w.compare" class="input input--sm mono" list="widget-columns" />
-        </label>
-        <label class="field">
-          <span>Compare label</span>
-          <input v-model="w.compareLabel" class="input input--sm" placeholder="vs last month" />
-        </label>
-        <label class="check">
-          <input v-model="w.invert" type="checkbox" />
-          <span>Lower is better</span>
-        </label>
       </div>
 
-      <div v-if="w.type === 'chart'" class="row wrap">
-        <label class="field">
-          <span>Kind</span>
-          <select v-model="w.kind" class="select select--sm">
-            <option v-for="k in KINDS" :key="k" :value="k">{{ k }}</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>{{ w.kind === "pie" || w.kind === "donut" ? "Slice label column" : "X column" }}</span>
-          <input v-model="w.x" class="input input--sm mono" list="widget-columns" />
-        </label>
-        <label class="field">
-          <span>{{ w.kind === "pie" || w.kind === "donut" ? "Value column" : "Y columns (comma separated)" }}</span>
-          <input v-model="yText" class="input input--sm mono" />
-        </label>
-        <label v-if="w.kind !== 'pie' && w.kind !== 'donut'" class="field">
-          <span>Split by column <span class="faint">(optional)</span></span>
-          <input v-model="w.series" class="input input--sm mono" list="widget-columns" />
-        </label>
-        <label v-if="w.kind !== 'pie' && w.kind !== 'donut'" class="check">
-          <input v-model="w.stacked" type="checkbox" />
-          <span>Stacked</span>
-        </label>
-        <label v-if="w.kind === 'bar'" class="check">
-          <input v-model="w.horizontal" type="checkbox" />
-          <span>Horizontal</span>
-        </label>
-      </div>
-
-      <div v-if="w.type === 'kpi' || w.type === 'chart'" class="row">
+      <div v-if="w.type === 'kpi' || w.type === 'chart'" class="options">
+        <template v-if="w.type === 'kpi'">
+          <label class="field">
+            <span>Value column</span>
+            <input v-model="w.value" class="input input--sm mono" :placeholder="columns[0] ?? 'first column'" list="widget-columns" />
+          </label>
+          <label class="field">
+            <span>Compare with <span class="faint">(optional)</span></span>
+            <input v-model="w.compare" class="input input--sm mono" list="widget-columns" />
+          </label>
+          <label class="field">
+            <span>Compare label</span>
+            <input v-model="w.compareLabel" class="input input--sm" placeholder="vs last month" />
+          </label>
+        </template>
+        <template v-else>
+          <label class="field">
+            <span>Kind</span>
+            <select v-model="w.kind" class="select select--sm">
+              <option v-for="k in KINDS" :key="k" :value="k">{{ k }}</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>{{ w.kind === "pie" || w.kind === "donut" ? "Slice label column" : "X column" }}</span>
+            <input v-model="w.x" class="input input--sm mono" list="widget-columns" />
+          </label>
+          <label class="field">
+            <span>{{ w.kind === "pie" || w.kind === "donut" ? "Value column" : "Y columns (comma separated)" }}</span>
+            <input v-model="yText" class="input input--sm mono" />
+          </label>
+          <label v-if="w.kind !== 'pie' && w.kind !== 'donut'" class="field">
+            <span>Split by column <span class="faint">(optional)</span></span>
+            <input v-model="w.series" class="input input--sm mono" list="widget-columns" />
+          </label>
+        </template>
         <label class="field">
           <span>Number format</span>
           <select v-model="w.format" class="select select--sm">
@@ -191,6 +177,20 @@ function save() {
           <span>Currency</span>
           <input v-model="w.currency" class="input input--sm mono" placeholder="USD" maxlength="3" />
         </label>
+        <label v-if="w.type === 'kpi'" class="check">
+          <input v-model="w.invert" type="checkbox" />
+          <span>Lower is better</span>
+        </label>
+        <template v-else>
+          <label v-if="w.kind !== 'pie' && w.kind !== 'donut'" class="check">
+            <input v-model="w.stacked" type="checkbox" />
+            <span>Stacked</span>
+          </label>
+          <label v-if="w.kind === 'bar'" class="check">
+            <input v-model="w.horizontal" type="checkbox" />
+            <span>Horizontal</span>
+          </label>
+        </template>
       </div>
 
       <label v-if="w.type === 'table'" class="field narrow">
@@ -283,19 +283,43 @@ function save() {
   border-radius: var(--radius-md);
   overflow: hidden;
 }
+.options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--space-3);
+  align-items: end;
+}
+.with-icon .icon {
+  display: inline-block;
+  vertical-align: -2px;
+}
 .check {
   height: var(--control-height-sm);
 }
 .based {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 0 var(--space-3);
-  max-height: 120px;
+  /* Rows as tall as their text: "auto" rows shrink to the items' min-height once max-height is reached. */
+  grid-auto-rows: max-content;
+  gap: var(--space-2) var(--space-4);
+  max-height: 168px;
+  padding: var(--space-2) var(--space-3);
   overflow-y: auto;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
 }
 .based__item {
   height: auto;
-  min-height: var(--control-height-sm);
-  align-items: center;
+  align-items: flex-start;
+  font-size: var(--text-sm);
+  line-height: 18px;
+}
+.based__item input {
+  flex: none;
+  margin-top: 2px;
+}
+.based__item span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 </style>
