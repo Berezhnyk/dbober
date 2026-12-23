@@ -176,6 +176,7 @@ export const api = {
 
   deltaHistory: (id: string, db: string, table: string, before?: number) =>
     request<DeltaHistory>("GET", `${base(id, db)}/tables/${enc(table)}/delta-history?limit=50${before != null ? `&before=${before}` : ""}`),
+  deltaWarnings: (id: string, db: string, table: string) => request<{ warnings: string[] }>("GET", `${base(id, db)}/tables/${enc(table)}/delta-warnings`),
   rows: (id: string, db: string, table: string, q: RowsQuery) => request<RowsPage>("POST", `${base(id, db)}/tables/${enc(table)}/rows`, q),
   countRows: (id: string, db: string, table: string, q: RowsQuery, signal: AbortSignal) =>
     request<{ total: number | null }>("POST", `${base(id, db)}/tables/${enc(table)}/rows/count`, q, undefined, signal),

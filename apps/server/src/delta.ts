@@ -96,6 +96,8 @@ interface Lake {
   views: Map<string, TableView>;
   /** Tables whose view failed; the next discovery tries again. */
   failedViews: Set<string>;
+  /** Per table path: whether DuckDB misreads its partition columns, and when that was read from the log. */
+  misreads: Map<string, { at: number; columns: Promise<string[]> }>;
   /** Skip creating views (a connection test only lists tables). */
   listOnly?: boolean;
 }
@@ -130,6 +132,12 @@ const SHARE_TOKEN_MS = 60_000;
 const BACKGROUND_VIEWS = 2;
 /** Rows per file from which a preview reads the first pages instead of whole row groups. */
 const LARGE_FILE_ROWS = 250_000;
+/** A file's rows in delta_list_files, which gives the largest 64-bit number for a file without a count. */
+const FILE_ROWS = "nullif(cardinality, 18446744073709551615)";
+/** A table's columns are looked at again after this time: someone may rename one. */
+const MISREADS_TTL_MS = 10 * 60_000;
+/** A finished query waits this long at most to learn whether its tables are misread. */
+const MISREADS_WAIT_MS = 15_000;
 /** Opening a lake or a table slower than this is logged with where the time went. */
 const SLOW_MS = 2_000;
 
@@ -280,6 +288,7 @@ export class DeltaService {
         renewAfter: 0,
         views: new Map(),
         failedViews: new Set(),
+        misreads: new Map(),
         listOnly,
       };
       if (options.storage === "azure") lake.azure = createAzureLister(options, location, secret, lake.cli);
@@ -546,10 +555,10 @@ export class DeltaService {
       const delta = info.delta;
       let rows: number | null = null;
       try {
-        const r = await c.runAndReadAll(`SELECT count(*), sum(cardinality) FROM delta_list_files(${literal(t.path)})`);
-        const [files, cardinality] = r.getRows()[0] ?? [];
+        const r = await c.runAndReadAll(`SELECT count(*), count(${FILE_ROWS}), sum(${FILE_ROWS}) FROM delta_list_files(${literal(t.path)})`);
+        const [files, counted, cardinality] = r.getRows()[0] ?? [];
         delta.files = files == null ? null : Number(files);
-        rows = cardinality == null ? null : Number(cardinality);
+        rows = cardinality == null || counted !== files ? null : Number(cardinality);
       } catch {
         // Older writers leave out row counts; the table still opens.
       }
@@ -568,8 +577,46 @@ export class DeltaService {
         primaryKey: [],
         ddl: deltaDdl(schema, table, columns, delta),
         delta,
+        ...(info.misread.length ? { warnings: [misreadWarning(t, info.misread)] } : {}),
       };
     });
+  }
+
+  /** The partition columns of a table that DuckDB misreads (see misreadColumns), from its log. */
+  private misread(lake: Lake, t: LakeTable): Promise<string[]> {
+    const known = lake.misreads.get(t.path);
+    if (known && Date.now() - known.at < MISREADS_TTL_MS) return known.columns;
+    const columns = withInstance(lake.instance, async (c) => (await tableInfo(c, lake.azure?.glob ?? duckGlob(c), t.path)).misread);
+    lake.misreads.set(t.path, { at: Date.now(), columns });
+    columns.catch((error: unknown) => {
+      if (lake.misreads.get(t.path)?.columns === columns) lake.misreads.delete(t.path);
+      log.silent(`check the partition columns of ${t.schema}.${t.name}`, error);
+    });
+    return columns;
+  }
+
+  /** What not to trust in a table's rows. Apart from the rows, because it reads the table's log. */
+  async warnings(id: string, schema: string, table: string): Promise<string[]> {
+    const { lake, table: t } = await this.lakeTable(id, schema, table, false);
+    try {
+      const columns = await this.misread(lake, t);
+      return columns.length ? [misreadWarning(t, columns)] : [];
+    } catch (error) {
+      throw toDeltaError(error);
+    }
+  }
+
+  /** Warnings for the tables a script reads, where it reads a column that is misread. */
+  private async scriptWarnings(lake: Lake, tables: LakeTable[], script: string): Promise<string[]> {
+    const text = script.toLowerCase().replace(/count\s*\(\s*\*\s*\)/g, "");
+    const found = await Promise.all(
+      tables.map(async (t) => {
+        const columns = await this.misread(lake, t).catch(() => []);
+        const all = text.includes("*") || !/\bselect\b/.test(text) || /\bsummarize\b/.test(text);
+        return columns.length && (all || columns.some((c) => mentions(text, c.toLowerCase()))) ? [misreadWarning(t, columns)] : [];
+      }),
+    );
+    return found.flat();
   }
 
   /** Delta has no foreign keys: tables and columns only. */
@@ -621,7 +668,10 @@ export class DeltaService {
       const results: ResultSet[] = [];
       try {
         // The safe versions of protected tables name the real ones, with their schema.
-        await this.readyFor(lake, [script, ...(options.guard?.setup ?? [])].join("\n"), options.database);
+        const everything = [script, ...(options.guard?.setup ?? [])].join("\n");
+        // Looked up while the query runs.
+        const warned = this.scriptWarnings(lake, this.usedBy(lake, everything, options.database), everything);
+        await this.readyFor(lake, everything, options.database);
         if (run.stopped) throw new DbError("The query was stopped.", { code: "interrupted" });
         if (options.database) {
           if (![...lake.tables.values()].some((t) => t.schema === options.database)) throw new DbError(`There is no schema "${options.database}" in this lake.`, { code: "not_found" });
@@ -639,11 +689,13 @@ export class DeltaService {
             throw e;
           }
         }
+        const durationMs = Math.round(performance.now() - started);
+        const warnings = await within(warned, MISREADS_WAIT_MS, []);
+        return { results, durationMs, ...(warnings.length ? { warnings } : {}) };
       } finally {
         if (timer) clearTimeout(timer);
         if (options.runId) this.running.delete(options.runId);
       }
-      return { results, durationMs: Math.round(performance.now() - started) };
     });
   }
 
@@ -652,10 +704,16 @@ export class DeltaService {
    * view meant one query on a big lake sat behind the setup of tables it never reads.
    */
   private async readyFor(lake: Lake, script: string, database?: string | null): Promise<void> {
-    const text = script.toLowerCase();
-    const used = [...lake.tables.values()].filter((t) => mentions(text, t.name.toLowerCase()) && (t.schema === "main" || t.schema === database || mentions(text, t.schema.toLowerCase())));
+    const used = this.usedBy(lake, script, database);
     if (used.length === 0) return this.ready(lake);
     await Promise.all(used.map((t) => lake.views.get(key(t.schema, t.name))?.start()));
+  }
+
+  private usedBy(lake: Lake, script: string, database?: string | null): LakeTable[] {
+    const text = script.toLowerCase();
+    return [...lake.tables.values()].filter(
+      (t) => (mentions(text, t.name.toLowerCase()) && (t.schema === "main" || t.schema === database || mentions(text, t.schema.toLowerCase()))) || text.includes(t.path.toLowerCase()),
+    );
   }
 
   private stop(run: { c: DuckDBConnection; stopped: boolean }) {
@@ -744,6 +802,13 @@ export class DeltaService {
   }
 }
 
+/** The promise's value, or `otherwise` when it takes too long. */
+async function within<T>(promise: Promise<T>, ms: number, otherwise: T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<T>((resolve) => (timer = setTimeout(() => resolve(otherwise), ms)));
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 // Table previews ----------------------------------------------------------------------
 
 async function withInstance<T>(instance: DuckDBInstance, fn: (c: DuckDBConnection) => Promise<T>): Promise<T> {
@@ -807,7 +872,7 @@ function filterSql(filters: NonNullable<RowsQuery["filters"]>, types: Map<string
 /** Row count and typical file size from the table's log. No row count when any file's is missing. */
 async function logTotals(c: DuckDBConnection, path: string): Promise<{ rows: number | null; rowsPerFile: number }> {
   try {
-    const r = await c.runAndReadAll(`SELECT count(*), count(cardinality), sum(cardinality) FROM delta_list_files(${literal(path)})`);
+    const r = await c.runAndReadAll(`SELECT count(*), count(${FILE_ROWS}), sum(${FILE_ROWS}) FROM delta_list_files(${literal(path)})`);
     const [files = 0, counted = 0, rows = 0] = (r.getRows()[0] ?? []).map((v) => Number(v ?? 0));
     return { rows: files === counted ? rows : null, rowsPerFile: counted ? rows / counted : 0 };
   } catch {
@@ -1148,12 +1213,35 @@ function toCommit(version: number, text: string): DeltaCommit {
   };
 }
 
+/**
+ * The partition columns DuckDB's delta extension (2.0.0) misreads, or none. When the column right
+ * before a partition column was renamed (its name in the data files differs: Delta's column mapping),
+ * the extension mixes up the partition values without an error: they come back NULL, or as another
+ * partition column's. Which of them are hit varies, so once one is, none is trusted. Tables
+ * generated with 400 random mixes of columns matched this rule exactly.
+ */
+export function misreadColumns(schemaString: string, partitionColumns: string[], mapping: string | undefined): string[] {
+  if (!partitionColumns.length || !mapping || mapping === "none") return [];
+  const { fields = [] } = JSON.parse(schemaString) as { fields?: { name: string; metadata?: Record<string, unknown> }[] };
+  const renamed = (f: (typeof fields)[number]) => (f.metadata?.["delta.columnMapping.physicalName"] ?? f.name) !== f.name;
+  const partition = new Set(partitionColumns);
+  const hit = fields.some((f, i) => i > 0 && partition.has(f.name) && !partition.has(fields[i - 1]!.name) && renamed(fields[i - 1]!));
+  return hit ? partitionColumns : [];
+}
+
+function misreadWarning(t: LakeTable, columns: string[]): string {
+  const names = columns.map((c) => `"${c}"`).join(", ");
+  const one = columns.length === 1;
+  const instead = /\.fabric\.microsoft\.com\//i.test(t.path) ? "Read this table through a Fabric SQL connection instead." : "To rely on this table, read it with another tool.";
+  return `Don't trust the partition column${one ? "" : "s"} ${names} of ${t.schema}.${t.name} here: DuckDB can show ${one ? "it" : "them"} empty or with wrong values, because another column was renamed. Filters and groups on ${one ? "it" : "them"} can miss rows. ${instead}`;
+}
+
 /** Protocol, metadata and latest commit time from the log: newest JSON commits first, else the checkpoint. */
 async function tableInfo(
   c: DuckDBConnection,
   glob: Glob,
   path: string,
-): Promise<{ delta: DeltaTableInfo; partitionColumns: string[]; columnComments: Record<string, string> }> {
+): Promise<{ delta: DeltaTableInfo; partitionColumns: string[]; columnComments: Record<string, string>; misread: string[] }> {
   const log = await logFiles(glob, path);
   let metaData: Record<string, unknown> | undefined;
   let protocol: Record<string, unknown> | undefined;
@@ -1202,10 +1290,12 @@ async function tableInfo(
   }
   const strings = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
   const properties = Object.fromEntries(Object.entries((metaData?.configuration ?? {}) as Record<string, unknown>).map(([k, v]) => [k, String(v)]));
+  const misread = misreadColumns(String(metaData?.schemaString ?? "{}"), partitionColumns, properties["delta.columnMapping.mode"]);
   const versions = [...log.commits, log.checkpoint?.version ?? -1];
   return {
     partitionColumns,
     columnComments,
+    misread,
     delta: {
       path,
       version: versions.length ? Math.max(...versions) : null,

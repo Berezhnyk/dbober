@@ -16,6 +16,8 @@ const props = defineProps<{ tab: Tab }>();
 const editor = ref<InstanceType<typeof SqlEditor>>();
 const running = ref<string | null>(null);
 const results = shallowRef<ResultSet[]>([]);
+/** Why values in the results may be wrong. */
+const warnings = shallowRef<string[]>([]);
 const resultIndex = ref(0);
 const duration = ref<number | null>(null);
 const error = ref<{ message: string; sql: string } | null>(null);
@@ -59,10 +61,12 @@ async function run(sql: string) {
   const runId = Math.random().toString(36).slice(2);
   running.value = runId;
   error.value = null;
+  warnings.value = [];
   lastSql.value = sql;
   try {
     const r = await api.query(props.tab.connectionId, sql, props.tab.database, runId);
     results.value = r.results;
+    warnings.value = r.warnings ?? [];
     resultIndex.value = Math.max(0, r.results.findLastIndex((x) => x.fields));
     duration.value = r.durationMs;
     if (/\b(create|alter|drop|rename|truncate)\b/i.test(sql)) void refreshSchema(props.tab.connectionId, props.tab.database);
@@ -240,6 +244,7 @@ defineExpose({ runCurrent, runAll });
             <pre>{{ error.message }}</pre>
             <button class="btn btn--sm" type="button" @click="fixWithAi"><Icon name="sparkles" :size="14" /> Fix with AI</button>
           </div>
+          <div v-for="w in warnings" :key="w" class="notice notice--warning query__error" role="status"><Icon name="alert" /><span>{{ w }}</span></div>
           <div class="query__grid">
             <DataGrid v-if="current?.fields" :fields="current.fields" :rows="current.rows ?? []" />
             <div v-else-if="!error && !current && !running" class="empty">

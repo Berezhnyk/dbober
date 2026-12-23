@@ -183,6 +183,10 @@ export function createApi({ store, db, azure, maxRows, queryTimeoutMs }: ApiDeps
 
   // Delta Lake --------------------------------------------------------------------
 
+  api.get(`${tablePath}/delta-warnings`, async (c) =>
+    c.json({ warnings: await db.delta.warnings(c.req.param("id"), c.req.param("db"), c.req.param("table")) }),
+  );
+
   api.get(`${tablePath}/delta-history`, async (c) => {
     const before = c.req.query("before");
     return c.json(

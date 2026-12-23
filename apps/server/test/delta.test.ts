@@ -4,13 +4,13 @@
  * With DBOBER_TEST_AZURITE (see azure.test.ts) the lake is also read from Azurite.
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 import { SecretBox } from "../src/crypto.ts";
-import { DeltaService, DUCKDB_VERSION, duckPlatform, secretStatement } from "../src/delta.ts";
+import { DeltaService, DUCKDB_VERSION, duckPlatform, misreadColumns, secretStatement } from "../src/delta.ts";
 import { SqlEngines } from "../src/engines.ts";
 import { parseConnection } from "../src/connections/index.ts";
 import { Store } from "../src/store.ts";
@@ -332,4 +332,72 @@ test("abfss and az locations split into container and path", async () => {
     path: "lh-id/Tables",
   });
   assert.deepEqual(azureRoot("az://lake/shop"), { root: { prefix: "az://lake", container: "lake" }, path: "shop" });
+});
+
+const field = (name: string, physical = name) => ({ name, type: "string", nullable: true, metadata: { "delta.columnMapping.id": 1, "delta.columnMapping.physicalName": physical } });
+
+test("knows which partition columns DuckDB misreads", () => {
+  const check = (fields: ReturnType<typeof field>[], partition: string[], mode: string | undefined = "name") => misreadColumns(JSON.stringify({ fields }), partition, mode);
+  assert.deepEqual(check([field("id"), field("updated_at", "col-1"), field("date")], ["date"]), ["date"]);
+  assert.deepEqual(check([field("a"), field("b", "col-1"), field("c"), field("date")], ["a", "c"]), ["a", "c"]);
+  assert.deepEqual(check([field("updated_at", "col-1"), field("id"), field("date")], ["date"]), []);
+  assert.deepEqual(check([field("id"), field("date", "col-1"), field("x", "col-2")], ["date"]), []);
+  assert.deepEqual(check([field("id", "col-1"), field("date")], []), []);
+  assert.deepEqual(check([field("id", "col-1"), field("date")], ["date"], "none"), []);
+  assert.deepEqual(misreadColumns("{}", [], undefined), []);
+});
+
+test("warns where DuckDB misreads a partition column", { skip: haveExtensions ? false : "DuckDB extensions not fetched" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "dbober-misread-"));
+  const lake = join(dir, "lake");
+  mkdirSync(join(dir, "data"));
+  const { DuckDBInstance } = await import("@duckdb/node-api");
+  const duck = await (await DuckDBInstance.create(":memory:")).connect();
+  // "name" is called col-1 in the files of `renamed`, and still name in those of `plain`.
+  for (const [table, physical] of [["renamed", "col-1"], ["plain", "name"]] as const) {
+    mkdirSync(join(lake, table, "_delta_log"), { recursive: true });
+    const file = join(lake, table, "part-0.parquet");
+    await duck.run(`COPY (SELECT 'a' AS "${physical}") TO '${file}' (FORMAT parquet)`);
+    const actions = [
+      { protocol: { minReaderVersion: 3, minWriterVersion: 7, readerFeatures: ["columnMapping"], writerFeatures: ["columnMapping"] } },
+      {
+        metaData: {
+          id: "1",
+          format: { provider: "parquet", options: {} },
+          schemaString: JSON.stringify({ type: "struct", fields: [field("name", physical), { ...field("date"), metadata: { "delta.columnMapping.id": 2, "delta.columnMapping.physicalName": "date" } }] }),
+          partitionColumns: ["date"],
+          configuration: { "delta.columnMapping.mode": "name", "delta.columnMapping.maxColumnId": "2" },
+          createdTime: 1,
+        },
+      },
+      { add: { path: "part-0.parquet", partitionValues: { date: "2026-12-22" }, size: statSync(file).size, modificationTime: 1, dataChange: true } },
+    ];
+    writeFileSync(join(lake, table, "_delta_log", `${"0".repeat(20)}.json`), actions.map((a) => JSON.stringify(a)).join("\n"));
+  }
+  duck.closeSync();
+
+  const store = new Store(join(dir, "data"), SecretBox.fromSecret("k"));
+  const engines = new SqlEngines(store, new DeltaService(store, { extensionDir, dataDir: join(dir, "data"), localRoots: [], memoryLimit: "512MB", threads: 2 }));
+  try {
+    const { id } = store.createConnection(parseConnection({ kind: "delta", name: "l", delta: { storage: "local", location: lake } }));
+    const run = (sql: string) => engines.run(id, sql, { maxRows: 10 });
+    // When this fails, DuckDB has fixed it: remove misreadColumns and its warnings.
+    assert.deepEqual((await run("SELECT name, date FROM renamed")).results[0]!.rows, [["a", null]]);
+    assert.deepEqual((await run("SELECT name, date FROM plain")).results[0]!.rows, [["a", "2026-12-22"]]);
+
+    assert.match((await engines.delta.warnings(id, "main", "renamed"))[0]!, /partition column "date" of main\.renamed/);
+    assert.deepEqual(await engines.delta.warnings(id, "main", "plain"), []);
+    assert.equal((await engines.table(id, "main", "renamed")).warnings?.length, 1);
+    assert.equal((await engines.table(id, "main", "plain")).warnings, undefined);
+    // These files have no row count in the log.
+    assert.equal((await engines.table(id, "main", "plain")).rows, null);
+    assert.equal((await engines.rows(id, "main", "plain", {})).total, 1);
+    assert.equal((await run("SELECT * FROM renamed")).warnings?.length, 1);
+    assert.equal((await run("SELECT name FROM renamed WHERE date = '2026-12-22'")).warnings?.length, 1);
+    assert.equal((await run("SELECT name, count(*) FROM renamed GROUP BY ALL")).warnings, undefined);
+    assert.equal((await run("SELECT * FROM plain")).warnings, undefined);
+  } finally {
+    await engines.closeAll();
+    store.close();
+  }
 });

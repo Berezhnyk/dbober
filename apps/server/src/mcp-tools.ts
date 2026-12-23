@@ -9,7 +9,7 @@ import { CONNECTION_KINDS, parseConnection, SETTINGS_KEYS, typeOf } from "./conn
 import { CONNECTION_SETTINGS } from "./connections/mcp-settings.ts";
 import type { SqlEngines } from "./engines.ts";
 import { formatItem, KNOWLEDGE_KINDS, type KnowledgeService } from "./knowledge.ts";
-import { noteText } from "./guarded.ts";
+import { noteText, warningText } from "./guarded.ts";
 import { log } from "./log.ts";
 import { DbError, toDbError } from "./mysql.ts";
 import { fillQueryParams, type ProjectService } from "./projects.ts";
@@ -699,5 +699,5 @@ const json = (value: unknown) => JSON.stringify(value, null, 1);
 
 function dataText(data: WidgetData): string {
   const rows = data.rows.map((r) => r.map((v) => (v == null ? "NULL" : String(v).replace(/\s+/g, " ").slice(0, 200))).join("\t"));
-  return `${rows.length} row(s)${data.truncated ? " (cut off at the row limit)" : ""}${data.partial ? " (PARTIAL: stopped at the scan limit)" : ""}\n${data.fields.map((f) => f.name).join("\t")}\n${rows.join("\n")}${noteText(data.protection)}`;
+  return `${rows.length} row(s)${data.truncated ? " (cut off at the row limit)" : ""}${data.partial ? " (PARTIAL: stopped at the scan limit)" : ""}\n${data.fields.map((f) => f.name).join("\t")}\n${rows.join("\n")}${noteText(data.protection)}${warningText(data.warnings)}`;
 }

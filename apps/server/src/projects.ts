@@ -124,7 +124,7 @@ export class ProjectService {
       signal: options.signal,
     });
     const set = result.results[0] ?? {};
-    return { fields: set.fields ?? [], rows: set.rows ?? [], truncated: Boolean(set.truncated), durationMs: result.durationMs, sql: q.sql, ...(result.protection ? { protection: result.protection } : {}) };
+    return { fields: set.fields ?? [], rows: set.rows ?? [], truncated: Boolean(set.truncated), durationMs: result.durationMs, sql: q.sql, ...(result.warnings ? { warnings: result.warnings } : {}), ...(result.protection ? { protection: result.protection } : {}) };
   }
 
   async tables(pc: ProjectConnection, database: string) {

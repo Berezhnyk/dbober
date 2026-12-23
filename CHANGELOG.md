@@ -5,6 +5,11 @@
 ### Added
 
 - **Paste an address to connect.** Paste a `mysql://` URL, an Azure Storage connection string or address, a lake location or a Fabric SQL server into the new connection window, and DBober picks the type and fills in everything the text holds: server, database, user, password, encryption settings or service principal. ADO.NET, ODBC, JDBC and URL formats work.
+- **A warning on Delta tables that are misread.** In a partitioned Delta table where a column was renamed, DuckDB can show the partition columns empty or with wrong values, and gives no error. DBober now says so in table data, queries and reports, and tells the assistant.
+
+### Fixed
+
+- A Delta table whose log has no row counts no longer shows a total of 18 quintillion rows or more.
 
 ### Changed
 

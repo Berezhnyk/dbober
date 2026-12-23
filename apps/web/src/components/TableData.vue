@@ -88,6 +88,16 @@ function stopCounting() {
 }
 onBeforeUnmount(stopCounting);
 
+/** What not to trust in a Delta table's rows. It reads the table's log, so the rows don't wait for it. */
+const warnings = shallowRef<string[]>([]);
+async function loadWarnings() {
+  warnings.value = [];
+  if (!isDelta.value) return;
+  const { connectionId, database, table } = props.tab;
+  const found = await api.deltaWarnings(connectionId, database!, table!).catch(() => null);
+  if (found && connectionId === props.tab.connectionId && database === props.tab.database && table === props.tab.table) warnings.value = found.warnings;
+}
+
 let loads = 0;
 async function load(options: { keepTotal?: boolean } = {}) {
   const mine = ++loads;
@@ -119,7 +129,7 @@ async function load(options: { keepTotal?: boolean } = {}) {
     if (mine === loads) loading.value = false;
   }
 }
-watch(() => [props.tab.connectionId, props.tab.database, props.tab.table], () => load(), { immediate: true });
+watch(() => [props.tab.connectionId, props.tab.database, props.tab.table], () => (void loadWarnings(), load()), { immediate: true });
 watch(
   () => JSON.stringify(props.tab.asOf ?? null),
   () => {
@@ -316,6 +326,8 @@ const pageEnd = computed(() => offset.value + loadedCount.value);
     </form>
 
     <div v-if="error" class="notice notice--danger data__error" role="alert"><Icon name="alert" /><pre>{{ error }}</pre></div>
+
+    <div v-for="w in warnings" :key="w" class="notice notice--warning data__error" role="status"><Icon name="alert" /><span>{{ w }}</span></div>
 
     <div class="data__grid">
       <DataGrid
