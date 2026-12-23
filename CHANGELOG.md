@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Edit widget dialog.** Long names in the "Based on" list no longer overlap, and the list is taller. Clicking its heading no longer ticks or unticks the first item. The KPI and chart options line up in columns, and the "Verified query" icon sits next to its label.
+
 ## 0.4.11
 
 ### Added
