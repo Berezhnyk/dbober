@@ -1,6 +1,7 @@
 import { DbError } from "../errors.ts";
 import { checkPort, commonSettings } from "./common.ts";
-import { filled, SECRET, type ConnectionType } from "./type.ts";
+import { decode, firstOf, pairsIn } from "./pasted.ts";
+import { filled, SECRET, type ConnectionType, type FormValues } from "./type.ts";
 
 export const mysqlType: ConnectionType = {
   kind: "mysql",
@@ -93,23 +94,77 @@ export const mysqlType: ConnectionType = {
       ssl: { enabled: Boolean(v.tls), rejectUnauthorized: Boolean(v.verify), ca: filled(v, "ca"), allowPublicKeyRetrieval: Boolean(v.publicKey) },
     }),
     detect(input) {
-      const m = /^(?:jdbc:)?(?:mysql|mariadb):\/\/(?:([^:@/]*)(?::([^/]*))?@)?(\[[^\]]+\]|[^:/?#\s]+)(?::(\d+))?(?:\/([^?#\s]*))?(?:[?#]\S*)?$/i.exec(input);
-      if (!m) return null;
-      const [, user, password, host = "", port, database] = m;
-      const values: Record<string, string | number> = { host: host.replace(/^\[|\]$/g, "") };
-      if (port) values.port = Number(port);
-      if (user) values.user = decode(user);
-      if (password) values[SECRET] = decode(password);
-      if (database) values.database = decode(database);
-      return { values, summary: [`${host}${port ? `:${port}` : ""}`, database && `database ${decode(database)}`, user && `user ${decode(user)}`].filter(Boolean).join(", ") };
+      const found = fromUrl(input) ?? fromPairs(input);
+      if (!found) return null;
+      const { host, port, database, user } = found;
+      const shown = String(host).includes(":") ? `[${host}]` : host;
+      return {
+        values: found,
+        summary: [`${shown}${port ? `:${port}` : ""}`, database && `database ${database}`, user && `user ${user}`].filter(Boolean).join(", "),
+      };
     },
   },
 };
 
-function decode(part: string): string {
-  try {
-    return decodeURIComponent(part);
-  } catch {
-    return part;
+/** mysql://user:password@host:3306/database?ssl-mode=REQUIRED, also as JDBC and SQLAlchemy write it. */
+function fromUrl(input: string): FormValues | null {
+  const m = /^(?:jdbc:)?(?:mysql|mariadb)(?:\+\w+)?:\/\/(?:([^:@/]*)(?::([^/]*))?@)?(\[[^\]]+\]|[^:/?#\s]+)(?::(\d+))?(?:\/([^?#\s]*))?(?:\?([^#\s]*))?(?:#\S*)?$/i.exec(input);
+  if (!m) return null;
+  const options = new Map<string, string>();
+  for (const part of (m[6] ?? "").split("&")) {
+    const eq = part.indexOf("=");
+    if (eq > 0) options.set(part.slice(0, eq).toLowerCase().replace(/[_-]/g, ""), decode(part.slice(eq + 1)));
   }
+  return formValues({
+    host: m[3]!.replace(/^\[|\]$/g, ""),
+    port: m[4],
+    database: decode(m[5] ?? ""),
+    user: decode(m[1] ?? "") || options.get("user"),
+    password: decode(m[2] ?? "") || options.get("password"),
+    options,
+  });
+}
+
+/** Server=host;Port=3306;Database=shop;Uid=app;Pwd=x */
+function fromPairs(input: string): FormValues | null {
+  const options = pairsIn(input);
+  const host = firstOf(options, "server", "host", "datasource", "address");
+  if (!host || !isMySql(options, host)) return null;
+  return formValues({
+    host,
+    port: options.get("port"),
+    database: firstOf(options, "database", "initialcatalog"),
+    user: firstOf(options, "uid", "userid", "user", "username"),
+    password: firstOf(options, "pwd", "password"),
+    options,
+  });
+}
+
+/** Other databases write such strings too, so one has to say it is MySQL's or look like nobody else's. */
+function isMySql(options: Map<string, string>, host: string): boolean {
+  const driver = firstOf(options, "driver", "provider");
+  if (driver) return /mysql|mariadb/i.test(driver);
+  if (options.get("port")) return options.get("port") === "3306" || /mysql|mariadb/i.test(host);
+  return /mysql|mariadb/i.test(host) || (options.has("uid") && options.has("server") && !/[,\\]|^tcp:/i.test(host) && !["encrypt", "trustservercertificate", "authentication"].some((k) => options.has(k)));
+}
+
+function formValues(p: { host: string; port?: string; database?: string; user?: string; password?: string; options: Map<string, string> }): FormValues {
+  const { options } = p;
+  const values: FormValues = { host: p.host };
+  if (p.port) values.port = Number(p.port);
+  if (p.database) values.database = p.database;
+  if (p.user) values.user = p.user;
+  if (p.password) values[SECRET] = p.password;
+
+  const mode = options.get("sslmode")?.toLowerCase().replace(/[_-]/g, "");
+  const ssl = firstOf(options, "ssl", "usessl", "requiressl")?.toLowerCase();
+  if (mode === "required" || mode === "require") Object.assign(values, { tls: true, verify: false });
+  else if (mode?.startsWith("verify")) Object.assign(values, { tls: true, verify: true });
+  else if (!mode && ssl && !["false", "0", "none"].includes(ssl)) {
+    const unverified = options.get("verifyservercertificate")?.toLowerCase() === "false" || /"rejectunauthorized"\s*:\s*false/.test(ssl);
+    Object.assign(values, { tls: true, verify: !unverified });
+  }
+  const publicKey = options.get("allowpublickeyretrieval")?.toLowerCase();
+  if (publicKey) values.publicKey = publicKey === "true";
+  return values;
 }

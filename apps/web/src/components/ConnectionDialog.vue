@@ -39,7 +39,9 @@ const common = reactive({
 const form = ref<HTMLFormElement>();
 async function focusFirst() {
   await nextTick();
-  form.value?.querySelector<HTMLElement>("input, select, textarea")?.focus();
+  const fields = [...(form.value?.querySelectorAll<HTMLInputElement>("input, select, textarea") ?? [])];
+  // After a paste, what is still missing.
+  (fields.find((f) => f.required && !f.value) ?? fields[0])?.focus();
 }
 onMounted(() => editing && focusFirst());
 

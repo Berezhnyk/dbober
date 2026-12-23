@@ -1,16 +1,27 @@
 import { DbError } from "../errors.ts";
 import type { FabricOptions } from "../types.ts";
 import { checkPort, commonSettings, TENANT, text } from "./common.ts";
-import { filled, SECRET, type ConnectionType } from "./type.ts";
+import { firstOf, pairsIn } from "./pasted.ts";
+import { filled, SECRET, type ConnectionType, type FormValues } from "./type.ts";
 
 /** A token is only ever sent to Fabric: these servers get the person's own Azure SQL sign-in. */
 export const FABRIC_HOST = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.fabric\.microsoft\.com$/i;
 
 /** Reads the server from what Fabric's settings show as the SQL connection string: a bare host, or a whole string. */
 function fabricServer(input: string): { host: string; port?: number } {
-  const server = /(?:^|;)\s*(?:data source|server|address)\s*=\s*([^;]+)/i.exec(input)?.[1] ?? input;
-  const [host = "", port] = server.trim().replace(/^tcp:/i, "").replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "").split(/[,:]/);
+  const server = firstOf(pairsIn(input), "datasource", "server", "address") ?? input;
+  const [host = "", port] = server.trim().replace(/^tcp:/i, "").replace(/^(?:jdbc:)?[a-z]+:\/\//i, "").replace(/[/;].*$/, "").split(/[,:]/);
   return { host: host.trim().toLowerCase(), port: port ? Number(port) : undefined };
+}
+
+const GUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** The service principal in a connection string: its client id is the user, sometimes as "client id@tenant id". */
+function principalIn(pairs: Map<string, string>): FormValues | null {
+  const [clientId = "", tenantId] = (firstOf(pairs, "userid", "uid", "user", "username", "aadsecureprincipalid") ?? "").split("@");
+  if (!GUID.test(clientId)) return null;
+  const secret = firstOf(pairs, "password", "pwd", "aadsecureprincipalsecret");
+  return { auth: "servicePrincipal", clientId, ...(tenantId ? { tenantId } : {}), ...(secret ? { [SECRET]: secret } : {}) };
 }
 
 export const fabricType: ConnectionType = {
@@ -111,10 +122,12 @@ export const fabricType: ConnectionType = {
       const { host, port } = fabricServer(input);
       // Other hosts there, such as onelake.dfs or app, do not speak SQL.
       if (!FABRIC_HOST.test(host) || !host.includes(".datawarehouse.")) return null;
-      const database = /(?:^|;)\s*(?:initial catalog|database)\s*=\s*([^;]+)/i.exec(input)?.[1]?.trim();
+      const pairs = pairsIn(input);
+      const database = firstOf(pairs, "initialcatalog", "database", "databasename");
+      const principal = principalIn(pairs);
       return {
-        values: { server: port && port !== 1433 ? `${host},${port}` : host, ...(database ? { database } : {}) },
-        summary: database ? `${database} on ${host}` : host,
+        values: { server: port && port !== 1433 ? `${host},${port}` : host, ...(database ? { database } : {}), ...principal },
+        summary: `${database ? `${database} on ${host}` : host}${principal ? ", with a service principal" : ""}`,
       };
     },
   },

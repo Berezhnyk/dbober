@@ -331,6 +331,12 @@ export const deltaType: ConnectionType = {
       };
     },
     detect(input) {
+      // The https address of the same folder, which Fabric and the Azure portal show too.
+      const https = /^https:\/\/([a-z0-9.-]+\.dfs\.(?:fabric\.microsoft\.com|core\.[a-z0-9.-]+))\/([^/?\s]+)\/?([^?\s]*)$/i.exec(input);
+      if (https) {
+        const location = `abfss://${https[2]}@${https[1]}/${https[3]}`;
+        return { values: { location }, summary: location };
+      }
       if (/\s/.test(input) || !Object.values(SCHEMES).some((s) => s.test(input))) return null;
       return { values: { location: input }, summary: input };
     },

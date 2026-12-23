@@ -24,7 +24,12 @@ export interface Detected {
 
 /** Reads a pasted connection string or address. Null when no type knows it. */
 export function detectConnection(text: string): Detected | null {
-  const input = text.trim();
+  // As copied from a .env file or from code: DATABASE_URL="mysql://…"
+  const input = text
+    .trim()
+    .replace(/^(?:export\s+)?[A-Z][A-Z0-9_]*=(?=\S)/, "")
+    .replace(/^(["'])(.*)\1$/, "$2")
+    .trim();
   if (!input) return null;
   for (const kind of CONNECTION_KINDS) {
     const found = CONNECTION_TYPES[kind].form.detect(input);

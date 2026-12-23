@@ -4,7 +4,7 @@
 
 ### Added
 
-- **Paste an address to connect.** Paste a `mysql://` URL, an Azure Storage connection string or address, a lake location or a Fabric SQL server into the new connection window, and DBober picks the type and fills in the form. A password in it goes to the password field.
+- **Paste an address to connect.** Paste a `mysql://` URL, an Azure Storage connection string or address, a lake location or a Fabric SQL server into the new connection window, and DBober picks the type and fills in everything the text holds: server, database, user, password, encryption settings or service principal. ADO.NET, ODBC, JDBC and URL formats work.
 
 ### Changed
 
