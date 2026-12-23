@@ -174,6 +174,10 @@ describe("MCP connections", () => {
     const made = await call("create_connection", { kind: "mysql", name: "tmp", host: "h", user: "u" });
     assert.match(made.text, /without a password/);
     const id = /id ([\w-]+)\)/.exec(made.text)![1]!;
+    // The test before this one keeps a connection from agents, so a new one could be a way around that.
+    assert.match(made.text, /assistant access starts off/);
+    assert.match((await call("delete_connection", { connection_id: id, confirm_name: "tmp" })).text, /turned off assistant access/);
+    store.updateConnection(id, { ...mysql, name: "tmp", assistant: true });
     assert.match((await call("delete_connection", { connection_id: id, confirm_name: "other" })).text, /Nothing was deleted/);
     assert.equal((await call("delete_connection", { connection_id: id, confirm_name: "tmp" })).isError, false);
     assert.equal(store.getConnection(id), undefined);

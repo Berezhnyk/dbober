@@ -1,13 +1,14 @@
 import { aggregate, describeAzureQuery, fillODataParams, neededProperties } from "./azure-aggregate.ts";
 import type { AzureStorageService } from "./azure.ts";
 import { editParts } from "./model-parts.ts";
+import { GuardedAzure, GuardedSql } from "./guarded.ts";
 import { DbError, type MySqlService } from "./mysql.ts";
 import { fillParams, normalizeSpec, type SpecConnection, type SqlDialect } from "./reports.ts";
 import { draftConcepts, enumValues } from "./ontology.ts";
 import { checkAgainstSchema, draftModel, parseModel, splitTable, type AzureTableSample, type SemanticModel } from "./semantic.ts";
 import { dialectOf, mayRead, splitStatements } from "./sql.ts";
 import type { Store } from "./store.ts";
-import type { ConnectionKind, DraftSource, DraftTable, ModelProblem, ModelVersion, Project, ProjectConnection, ProjectInput, ReportQuery, ReportSpec, WidgetData } from "./types.ts";
+import type { ConnectionKind, DraftSource, DraftTable, ModelProblem, ModelVersion, Project, ProjectConnection, ProjectInput, ProtectionLevel, Relations, ReportQuery, ReportSpec, WidgetData } from "./types.ts";
 
 /** Entities read at most for one Azure aggregation. */
 const DEFAULT_AZURE_SCAN_LIMIT = 50_000;
@@ -15,8 +16,9 @@ const DEFAULT_AZURE_SCAN_LIMIT = 50_000;
 /** Logic shared by the projects API and the insights assistant. */
 export class ProjectService {
   private readonly store: Store;
-  private readonly db: MySqlService;
-  private readonly azure: AzureStorageService;
+  /** What a report or a project's assistant reads goes through the protection rules. */
+  private readonly db: GuardedSql;
+  private readonly azure: GuardedAzure;
   private readonly maxRows: number;
   private readonly timeoutMs: number;
   readonly azureScanLimit: number;
@@ -26,11 +28,16 @@ export class ProjectService {
 
   constructor(store: Store, db: MySqlService, azure: AzureStorageService, options: { maxRows: number; queryTimeoutMs: number; azureScanLimit?: number }) {
     this.store = store;
-    this.db = db;
-    this.azure = azure;
+    this.db = new GuardedSql(store, db);
+    this.azure = new GuardedAzure(store, azure);
     this.maxRows = options.maxRows;
     this.timeoutMs = options.queryTimeoutMs;
     this.azureScanLimit = options.azureScanLimit ?? DEFAULT_AZURE_SCAN_LIMIT;
+  }
+
+  /** The databases and accounts as reports and assistants may see them. */
+  get guarded(): { db: GuardedSql; azure: GuardedAzure } {
+    return { db: this.db, azure: this.azure };
   }
 
   kindOf(pc: ProjectConnection): ConnectionKind {
@@ -116,7 +123,7 @@ export class ProjectService {
       signal: options.signal,
     });
     const set = result.results[0] ?? {};
-    return { fields: set.fields ?? [], rows: set.rows ?? [], truncated: Boolean(set.truncated), durationMs: result.durationMs, sql: q.sql };
+    return { fields: set.fields ?? [], rows: set.rows ?? [], truncated: Boolean(set.truncated), durationMs: result.durationMs, sql: q.sql, ...(result.protection ? { protection: result.protection } : {}) };
   }
 
   async tables(pc: ProjectConnection, database: string) {
@@ -137,7 +144,7 @@ export class ProjectService {
     const started = performance.now();
     // Plain entity listings stop at the row limit; aggregations read up to the scan limit.
     const limit = q.measures?.length ? this.azureScanLimit : Math.min(maxRows, q.limit ?? maxRows);
-    const { entities, truncated } = await this.azure.scanEntities(pc.connectionId, q.table, { filter: q.filter, select: neededProperties(q), limit, signal });
+    const { entities, truncated, protection } = await this.azure.scanEntities(pc.connectionId, q.table, { filter: q.filter, select: neededProperties(q), limit, signal });
     let result;
     try {
       result = aggregate(entities, q);
@@ -145,14 +152,16 @@ export class ProjectService {
       throw new DbError((error as Error).message, { status: 400, cause: error });
     }
     const rows = result.rows.slice(0, maxRows);
+    const masked = new Map(protection?.masked.map((m) => [m.field.slice(q.table!.length + 1), m.level]));
     return {
-      fields: result.fields,
+      fields: masked.size ? result.fields.map((f) => (masked.has(f.name) ? { ...f, masked: masked.get(f.name)! } : f)) : result.fields,
       rows,
       truncated: rows.length < result.rows.length || (!q.measures?.length && truncated),
       durationMs: Math.round(performance.now() - started),
       sql: describeAzureQuery(q),
       scanned: entities.length,
       partial: Boolean(q.measures?.length) && truncated,
+      ...(protection && (protection.hidden.length || protection.masked.length) ? { protection } : {}),
     };
   }
 
@@ -221,12 +230,11 @@ export class ProjectService {
   }
 
   /** Properties seen in the first entities of an Azure table, or null when there is no such table. */
-  async sampleAzure(connectionId: string, table: string, filter?: string, top = 200): Promise<{ properties: Set<string>; sampled: number; types: Map<string, string> } | null> {
+  async sampleAzure(connectionId: string, table: string, filter?: string, top = 200): Promise<{ properties: Set<string>; sampled: number; types: Map<string, string>; protected: Map<string, ProtectionLevel> } | null> {
     try {
-      const page = await this.azure.queryEntities(connectionId, table, { filter, top });
-      const types = new Map<string, string>();
-      for (const c of page.columns) types.set(c.name, c.type);
-      return { properties: new Set(types.keys()), sampled: page.entities.length, types };
+      const { columns, sampled } = await this.azure.sample(connectionId, table, filter, top);
+      const types = new Map(columns.map((c) => [c.name, c.type]));
+      return { properties: new Set(types.keys()), sampled, types, protected: new Map(columns.flatMap((c) => (c.protected ? [[c.name, c.protected] as const] : []))) };
     } catch (error) {
       if (error instanceof DbError && (error.status === 404 || error.code === "TableNotFound" || error.code === "ResourceNotFound")) return null;
       throw error;
@@ -248,7 +256,7 @@ export class ProjectService {
         const mine = entities.filter(([, e]) => e.connection === pc.alias);
         try {
           if (kind === "azure-storage") {
-            const tables = await this.azure.listTables(pc.connectionId);
+            const tables = (await this.azure.listTables(pc.connectionId)).filter((t) => !this.azure.isClosed(pc.connectionId, t));
             return { connection: pc.alias, kind, tables: tables.map((name) => ({ name, database: null, rows: null, entity: mine.find(([, e]) => e.table === name)?.[0] ?? null })) };
           }
           const databases = await this.draftDatabases(pc);
@@ -258,7 +266,7 @@ export class ProjectService {
             connection: pc.alias,
             kind,
             tables: lists.flatMap(({ database, tables }) =>
-              tables.map((t) => ({
+              tables.filter((t) => !t.protected).map((t) => ({
                 name: t.name,
                 database,
                 rows: t.rows ?? null,
@@ -296,9 +304,9 @@ export class ProjectService {
     for (const pc of project.connections) {
       if (tables && !tables.some((t) => t.connection === pc.alias)) continue;
       if (this.kindOf(pc) === "azure-storage") {
-        for (const table of wanted(pc, null) ?? (await this.azure.listTables(pc.connectionId))) {
+        for (const table of wanted(pc, null) ?? (await this.azure.listTables(pc.connectionId)).filter((t) => !this.azure.isClosed(pc.connectionId, t))) {
           const sample = await this.sampleAzure(pc.connectionId, table);
-          if (sample) azureTables.push({ connection: pc, table, properties: [...sample.types].map(([name, type]) => ({ name, type })) });
+          if (sample) azureTables.push({ connection: pc, table, properties: [...sample.types].filter(([name]) => sample.protected.get(name) !== "hidden").map(([name, type]) => ({ name, type })) });
         }
         continue;
       }
@@ -307,7 +315,7 @@ export class ProjectService {
       for (const database of databases) {
         const only = wanted(pc, database);
         if (only && !only.length) continue;
-        sources.push({ connection: pc, relations: await this.db.relations(pc.connectionId, database), ...(only ? { only: new Set(only) } : {}) });
+        sources.push({ connection: pc, relations: withoutHidden(await this.db.relations(pc.connectionId, database)), ...(only ? { only: new Set(only) } : {}) });
       }
     }
     if (!sources.length && !azureTables.length) throw new DbError(tables ? "None of these tables were found." : "Add a connection with tables to the project first.", { status: 400 });
@@ -315,6 +323,16 @@ export class ProjectService {
     if (!existing) return draft;
     return editParts(yaml!, draft).yaml;
   }
+}
+
+/** A model has no use for tables and fields that no report can read. Masked numbers and dates are text or a year, not amounts. */
+function withoutHidden(r: Relations): Relations {
+  return {
+    ...r,
+    tables: r.tables
+      .filter((t) => !t.protected)
+      .map((t) => ({ ...t, columns: t.columns.filter((c) => c.protected !== "hidden").map((c) => (c.protected && c.key !== "PRI" ? { ...c, type: "varchar(255)" } : c)) })),
+  };
 }
 
 export function slug(text: string): string {

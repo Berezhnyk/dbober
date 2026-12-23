@@ -17,6 +17,9 @@ import { agentQueries, STOPPED_TEXT } from "./agent-queries.ts";
 import { projectAccessHook } from "./assistant-access.ts";
 import type { PasswordAuth } from "./auth.ts";
 import { log } from "./log.ts";
+import { protectedMark } from "./agent.ts";
+import { createProtectionTools } from "./agent-protection.ts";
+import { noteText } from "./guarded.ts";
 import { DbError, toDbError, type MySqlService } from "./mysql.ts";
 import { formatItem, KNOWLEDGE_KINDS, type KnowledgeService } from "./knowledge.ts";
 import { diffLines, withContext } from "./diff.ts";
@@ -82,6 +85,8 @@ How to work:
 - To change an existing report, get_report it, then update_report with the full new spec.
 - Never ask for or reveal passwords.
 
+Protected data: the person can protect fields and tables from you and from reports. DBober leaves hidden fields out of results, masks others, and refuses a query or report widget that names a hidden one. Say in one sentence what is protected and go on without it; never look for another way to the values. Partly masked values are not real, so do not count or join on them; a field shown as a code has the same code for the same value, so it can be counted, grouped and joined within one connection. Do not build widgets on protected fields. When you notice unprotected fields that look personal or secret, use list_protected_data and offer suggest_protection. You can only add protection; only the person can loosen it, in Protected data in the connection's menu.
+
 Concepts (the ontology): the model's concepts name the business things people ask about, with synonyms, the entities that hold them (represented_by, with the key that identifies one), relations, hierarchies, what coded values mean, and units. Map the person's words to concepts through their synonyms, filter on coded values by their meaning, use relations and their via to join, and drill along hierarchies. When a concept lives in two sources (MySQL and Azure), query each source and combine the answers yourself by the shared key. Call get_ontology for the details of a concept.
 
 Knowledge: the team keeps reviewed rules, definitions, caveats, verified queries and notes. Pinned ones are below; others that match a question arrive with it, and search_knowledge finds more. Rules and definitions win over your own assumptions. Prefer a verified query that answers the question (fill its params) over writing a new one. Mention any caveat that touches the data you used.
@@ -126,6 +131,7 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
   const fail = (error: unknown) => {
     log.failed(error);
     const e = toDbError(error);
+    if (e.code === "protected") return { text: `Protected data: ${e.message}`, isError: true };
     return { text: `${e.code && e.code !== "error" ? `${e.code}: ` : ""}${e.message}`, isError: true };
   };
 
@@ -221,7 +227,7 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
         const db = database ?? pc.database;
         if (!db) return { text: "Name the database: this connection has no default.", isError: true };
         const tables = await projects.tables(pc, db);
-        return tables.map((t) => `${t.name}${t.type === "view" ? " (view)" : ""} ~${t.rows ?? "?"} rows${t.comment ? ` — ${t.comment}` : ""}`).join("\n") || "No tables.";
+        return tables.map((t) => `${t.name}${t.type === "view" ? " (view)" : ""} ~${t.rows ?? "?"} rows${t.protected ? " [protected: you can't use it]" : ""}${t.comment ? ` — ${t.comment}` : ""}`).join("\n") || "No tables.";
       } catch (error) {
         return fail(error);
       }
@@ -242,7 +248,7 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
           if (!sample) return { text: `There is no table "${table}" on ${pc.alias}.`, isError: true };
           return [
             `${table} (Azure table, properties seen in the first ${sample.sampled} entities; other entities may have more)`,
-            ...[...sample.types].map(([name, type]) => `- ${name} ${type}${name === "PartitionKey" || name === "RowKey" ? " [key]" : ""}`),
+            ...[...sample.types].map(([name, type]) => `- ${name} ${type}${name === "PartitionKey" || name === "RowKey" ? " [key]" : ""}${protectedMark(sample.protected.get(name))}`),
           ].join("\n");
         }
         const db = database ?? pc.database;
@@ -250,7 +256,7 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
         const t = await projects.table(pc, db, table);
         return [
           `${db}.${t.name} ~${t.rows ?? "?"} rows`,
-          ...t.columns.map((c) => `- ${c.name} ${c.type}${c.nullable ? "" : " NOT NULL"}${c.key ? ` [${c.key}]` : ""}${c.comment ? ` — ${c.comment}` : ""}`),
+          ...t.columns.map((c) => `- ${c.name} ${c.type}${c.nullable ? "" : " NOT NULL"}${c.key ? ` [${c.key}]` : ""}${protectedMark(c.protected)}${c.comment ? ` — ${c.comment}` : ""}`),
           ...t.foreignKeys.map((f) => `FK (${f.columns.join(", ")}) -> ${f.refTable}(${f.refColumns.join(", ")})`),
           ...(t.delta
             ? [`Delta table at ${t.delta.path}, version ${t.delta.version ?? "?"}, partitioned by ${t.delta.partitionColumns.join(", ") || "nothing"}. Query it as ${db}.${t.name} with DuckDB SQL.`]
@@ -660,8 +666,11 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
     },
   });
 
+  const protectionTools = createProtectionTools({ store, ...projects.guarded, project: (ref, ctx) => projects.resolve(project(ctx.user), ref).connectionId });
+
   return {
     tools: [
+      ...protectionTools,
       getModel,
       searchModelTool,
       getOntology,
@@ -787,7 +796,7 @@ function summarize(data: WidgetData): string {
     lines.push(line);
   }
   const scan = data.scanned != null ? ` Read ${data.scanned} entities${data.partial ? " and stopped at the scan limit, so the result is PARTIAL: narrow the filter" : ""}.` : "";
-  return `${data.rows.length} row(s)${data.truncated ? " (cut off at the row limit)" : ""} in ${data.durationMs} ms.${scan}\n${header}\n${lines.join("\n")}`;
+  return `${data.rows.length} row(s)${data.truncated ? " (cut off at the row limit)" : ""} in ${data.durationMs} ms.${scan}\n${header}\n${lines.join("\n")}${noteText(data.protection)}`;
 }
 
 function resultTable(data: WidgetData) {

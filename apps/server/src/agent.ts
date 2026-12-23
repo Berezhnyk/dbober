@@ -19,10 +19,13 @@ import type { AzureStorageService } from "./azure.ts";
 import type { SqlEngines } from "./engines.ts";
 import { agentQueries, STOPPED_TEXT } from "./agent-queries.ts";
 import { log } from "./log.ts";
+import { GuardedAzure, GuardedSql, noteText } from "./guarded.ts";
 import { DbError, toDbError } from "./mysql.ts";
+import { LEVEL_TEXT, Protection } from "./protection.ts";
+import { createProtectionTools } from "./agent-protection.ts";
 import { dialectOf, firstKeyword, mayRead, splitStatements, statementKind, stripComments } from "./sql.ts";
 import type { Store } from "./store.ts";
-import type { ResultSet } from "./types.ts";
+import type { ProtectionLevel, ResultSet } from "./types.ts";
 
 export interface AgentDeps {
   store: Store;
@@ -50,6 +53,12 @@ How to work:
 - Explaining slow queries: run EXPLAIN (or EXPLAIN ANALYZE for a SELECT), look at the indexes with describe_table, and suggest concrete index or query changes.
 - Never ask for or reveal passwords. Write MySQL 8 SQL and quote identifiers with backticks when needed.
 
+Protected data:
+- The person can protect fields, tables, containers, queues and whole connections from you and from reports. DBober leaves hidden fields out of every result and masks others; a query that names a hidden field is refused. The person still sees everything in their own table view and SQL editor.
+- When something is protected, say so in one sentence, name it, and go on without it. Never look for another way to the values, such as guessing with filters, and never ask the person to paste them.
+- Masked values are not real: do not count, compare or join on partly masked ones as if they were. A field shown as a code has the same code for the same value, so it can be counted, grouped and joined within one connection.
+- When you see fields that look personal or secret (emails, phone numbers, names, addresses, birth dates, bank details, passwords, tokens) and are not protected, or the person asks what should be, use list_protected_data and offer suggest_protection. You can only add protection. Only the person can loosen or remove it, in Protected data in the connection's menu.
+
 Delta Lake connections (type "delta" in list_connections) are read-only lakes queried with DuckDB SQL:
 - Each Delta table is a view named schema.table; the schema is "main" for tables right under the lake's location, otherwise its top folder. list_databases lists the schemas, list_tables the tables.
 - Write DuckDB SQL, not MySQL: double quotes for identifiers, date_trunc / strftime for dates, ILIKE, GROUP BY ALL, SUMMARIZE table for a quick profile. Only SELECT, DESCRIBE, SHOW and EXPLAIN run; execute_statement is refused.
@@ -69,9 +78,14 @@ Azure Storage connections (type "azure-storage" in list_connections) have no SQL
 - Every write waits for the person's approval, and read-only connections refuse them. Use manage_storage to create or delete tables, containers and queues.`;
 
 /** DBober's database tools and the hook that keeps read-only connections read-only. */
-export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }: Pick<AgentDeps, "store" | "db" | "azure" | "agentMaxRows" | "queryTimeoutMs">) {
+export function createDbTools({ store, agentMaxRows, queryTimeoutMs, ...services }: Pick<AgentDeps, "store" | "db" | "azure" | "agentMaxRows" | "queryTimeoutMs">) {
+  // From here on, only what the protection rules let through.
+  const db = new GuardedSql(store, services.db);
+  const azure = new GuardedAzure(store, services.azure);
+  const protection = Protection.of(store);
+  const closed = (id: string) => protection.active(id).some((r) => r.scope === "connection");
   const connectionName = (id: string) => db.connection(id).name;
-  const isDelta = (id: string) => db.delta.isDelta(id);
+  const isDelta = (id: string) => db.isDelta(id);
   /** Unknown connections count as MySQL: the engine reports them. */
   const dialect = (id: string) => dialectOf(isDelta(id) ? "delta" : store.getConnection(id)?.kind);
   const errorText = (id: string, error: unknown) => {
@@ -83,6 +97,7 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
     } catch {
       /* unknown connection */
     }
+    if (e.code === "protected") return `Protected data: ${e.message}`;
     return `${engine} error${e.code ? ` ${e.code}` : ""}: ${e.message}`;
   };
 
@@ -98,8 +113,9 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
     parameters: Type.Object({}),
     execute: () => {
       const all = store.listConnections();
-      const hidden = all.filter((c) => !c.assistant).length;
-      const rows = all.filter((c) => c.assistant).map((c) => ({
+      const shown = all.filter((c) => c.assistant && !closed(c.id));
+      const hidden = all.length - shown.length;
+      const rows = shown.map((c) => ({
         id: c.id,
         type: c.kind,
         name: c.name,
@@ -108,11 +124,12 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
         database: c.database ?? c.fabric?.database ?? "",
         read_only: c.readOnly ? "yes" : "no",
         tags: c.tags.join(", "),
+        ...(c.protectedCount ? { protected_data: "yes, see list_protected_data" } : {}),
       }));
       return {
         text:
           (rows.length ? JSON.stringify(rows) : hidden ? "No connections are shared with you." : "No saved connections yet. Ask the person to add one with the + button in the sidebar.") +
-          (hidden ? ` ${hidden} more connection${hidden === 1 ? " is" : "s are"} hidden from you: the person turned off assistant access for them.` : ""),
+          (hidden ? ` ${hidden} more connection${hidden === 1 ? " is" : "s are"} hidden from you: the person turned off assistant access for them, or protected them.` : ""),
         ui: rows.length
           ? ui.table({
               title: "Connections",
@@ -151,7 +168,7 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
     parameters: Type.Object({ ...connectionArgs, database: Type.String() }),
     execute: async ({ connection_id, database }) => {
       const tables = await db.tables(connection_id, database);
-      const text = tables.map((t) => `${t.name}${t.type === "view" ? " (view)" : ""} ~${t.rows ?? "?"} rows${t.comment ? ` — ${t.comment}` : ""}`).join("\n");
+      const text = tables.map((t) => `${t.name}${t.type === "view" ? " (view)" : ""} ~${t.rows ?? "?"} rows${t.protected ? " [protected: you can't use it]" : ""}${t.comment ? ` — ${t.comment}` : ""}`).join("\n");
       return {
         text: text || "The database has no tables.",
         ui: ui.table({
@@ -182,7 +199,7 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
         "Columns:",
         ...t.columns.map(
           (c) =>
-            `- ${c.name} ${c.type}${c.nullable ? "" : " NOT NULL"}${c.default != null ? ` DEFAULT ${c.default}` : ""}${c.key ? ` [${c.key}]` : ""}${c.extra ? ` ${c.extra}` : ""}${c.comment ? ` — ${c.comment}` : ""}`,
+            `- ${c.name} ${c.type}${c.nullable ? "" : " NOT NULL"}${c.default != null ? ` DEFAULT ${c.default}` : ""}${c.key ? ` [${c.key}]` : ""}${c.extra ? ` ${c.extra}` : ""}${protectedMark(c.protected)}${c.comment ? ` — ${c.comment}` : ""}`,
         ),
         "Indexes:",
         ...t.indexes.map((i) => `- ${i.name}${i.unique ? " UNIQUE" : ""} (${i.columns.join(", ")})`),
@@ -256,7 +273,7 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
         const result = await db.run(connection_id, sql, { database, maxRows: agentMaxRows, readOnly: true, timeoutMs: queryTimeoutMs, signal: query.signal });
         store.addHistory({ connectionId: connection_id, database: database ?? null, sql, durationMs: result.durationMs, rows: result.results[0]?.rows?.length ?? 0, error: null });
         const set = result.results[0] ?? {};
-        return { text: summarize(set, result.durationMs), ui: resultTable(set, sql) };
+        return { text: summarize(set, result.durationMs) + noteText(result.protection), ui: resultTable(set, sql) };
       } catch (error) {
         if (query.signal.aborted && !ctx.signal.aborted) return { text: STOPPED_TEXT, isError: true };
         return { text: errorText(connection_id, error), isError: true };
@@ -299,7 +316,7 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
         const set = result.results[0] ?? {};
         store.addHistory({ connectionId: connection_id, database: database ?? null, sql, durationMs: result.durationMs, rows: set.affectedRows ?? set.rows?.length ?? 0, error: null });
         const text = set.fields
-          ? summarize(set, result.durationMs)
+          ? summarize(set, result.durationMs) + noteText(result.protection)
           : `Done in ${result.durationMs} ms. ${set.affectedRows ?? 0} row(s) affected${set.insertId ? `, insert id ${set.insertId}` : ""}.${set.info ? ` ${set.info}` : ""}`;
         return {
           text,
@@ -324,7 +341,7 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
     }),
     execute: async ({ connection_id, database, table, limit }) => {
       if (!isDelta(connection_id)) return { text: "delta_history only works on Delta Lake connections.", isError: true };
-      const h = await db.delta.history(connection_id, database, table, { limit: limit ?? 20 });
+      const h = await db.history(connection_id, database, table, { limit: limit ?? 20 });
       const rows = h.commits.map((c) => ({
         version: c.version,
         timestamp: c.timestamp ?? "",
@@ -387,8 +404,9 @@ export function createDbTools({ store, db, azure, agentMaxRows, queryTimeoutMs }
   };
 
   const azureTools = createAzureTools({ azure, agentMaxRows });
+  const protectionTools = createProtectionTools({ store, db, azure });
   return {
-    tools: [listConnections, listDatabases, listTables, describeTable, getRelations, runQuery, executeStatement, deltaHistory, openInEditor, ...azureTools.tools],
+    tools: [listConnections, listDatabases, listTables, describeTable, getRelations, runQuery, executeStatement, deltaHistory, openInEditor, ...protectionTools, ...azureTools.tools],
     hooks: [connectionAccessHook(store), readOnlyGuard, ...azureTools.hooks],
   };
 }
@@ -420,6 +438,12 @@ export function createAgent(deps: AgentDeps) {
     storage: fileStorage(join(dataDir, "agent")),
     auth: (request) => (auth.isAuthenticated(request) ? USER : null),
   });
+}
+
+/** How a field is protected, after its name in a description. */
+export function protectedMark(level: ProtectionLevel | undefined): string {
+  if (!level) return "";
+  return level === "hidden" ? " [protected: you can't use it]" : ` [protected: ${LEVEL_TEXT[level]}]`;
 }
 
 function riskOf(sql: string): "low" | "medium" | "high" {
