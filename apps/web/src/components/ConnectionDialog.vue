@@ -57,6 +57,9 @@ function useSample() {
   if (common.color === "none") common.color = "green";
 }
 
+/** The type that suits this address better, such as Fabric SQL for a lakehouse in Fabric. */
+const better = computed(() => (kind.value && type.value.form.better?.(values.value)) || null);
+
 // Sign in ------------------------------------------------------------------------
 
 const methods = computed(() => (kind.value ? type.value.form.signIn(values.value) : []));
@@ -208,6 +211,17 @@ async function save() {
         </header>
         <div class="section__body">
           <ConnectionFields :key="kind" :items="type.form.where" :values="values" :context="context" />
+          <div role="status" class="better-status">
+            <div v-if="better" class="notice better">
+              <Icon :name="typeOf(better.kind).icon" :size="16" />
+              <div>
+                <strong>{{ better.title }}</strong>
+                <p>{{ better.why }}</p>
+                <button v-if="!editing" class="btn btn--sm" type="button" @click="pick(better.kind, better.values)">Use {{ typeOf(better.kind).label }}</button>
+                <p v-else>To switch, add a new {{ typeOf(better.kind).label }} connection.</p>
+              </div>
+            </div>
+          </div>
           <div v-if="!editing && type.form.sample?.show(context)" class="sample">
             <span class="muted">Trying it out?</span>
             <button class="btn btn--sm" type="button" @click="useSample"><Icon name="box" :size="14" /> {{ type.form.sample.label }}</button>
@@ -349,6 +363,18 @@ async function save() {
 .methods .segmented__item {
   flex: 1 1 auto;
   justify-content: center;
+}
+.better-status:empty {
+  display: none;
+}
+.better strong {
+  font-weight: var(--weight-medium);
+}
+.better p {
+  margin: 2px 0 0;
+}
+.better .btn {
+  margin-top: var(--space-2);
 }
 .sample {
   display: flex;

@@ -31,6 +31,10 @@ const storage = (v: FormValues) => storageOf(String(v.location ?? ""));
 /** The account in an abfss:// location (`onelake` for Microsoft Fabric), so the field can stay empty. */
 const accountInLocation = (v: FormValues) => /^abfss:\/\/[^@/]+@([a-z0-9]+)\.(dfs|blob)\./i.exec(String(v.location ?? "").trim())?.[1]?.toLowerCase();
 
+/** OneLake, where Microsoft Fabric keeps its lakehouses: the shared host, a regional one or a workspace's own. */
+const inFabric = (v: FormValues) =>
+  storage(v) === "azure" && (/^abfss:\/\/[^@/]+@[a-z0-9.-]+\.(dfs|blob)\.fabric\.microsoft\.com(\/|$)/i.test(String(v.location).trim()) || filled(v, "accountName")?.toLowerCase() === "onelake");
+
 const lastPart = (location: string) => location.replace(/[/\\]+$/, "").split(/[/\\]/).filter(Boolean).at(-1);
 
 /** Hand-listed tables as text: one "name = path" (or "schema.name = path") per line. */
@@ -110,7 +114,8 @@ export const deltaType: ConnectionType = {
   kind: "delta",
   label: "Delta Lake",
   article: "a Delta Lake",
-  hint: "Delta tables on disk, S3, Azure or GCS",
+  hint: "Delta tables in Azure Data Lake, S3, GCS or a folder",
+  keywords: "adls blob google cloud storage minio r2 duckdb onelake",
   group: "Warehouses and lakes",
   icon: "layers",
   dialect: "duckdb",
@@ -225,7 +230,7 @@ export const deltaType: ConnectionType = {
             case "s3":
               return "Amazon S3, or a compatible store such as MinIO or Cloudflare R2.";
             case "azure":
-              return "Azure Data Lake, Blob Storage or Microsoft Fabric OneLake (the ABFS path from a lakehouse's Properties).";
+              return inFabric(v) ? "Microsoft Fabric OneLake: the ABFS path from the lakehouse's Properties." : "Azure Data Lake or Blob Storage.";
             case "gcs":
               return "Google Cloud Storage.";
             case "local":
@@ -306,6 +311,22 @@ export const deltaType: ConnectionType = {
           accountName: where === "azure" && auth !== "connectionString" ? filled(v, "accountName") : undefined,
           tenantId: principal ? filled(v, "tenantId") : undefined,
           clientId: principal ? filled(v, "clientId") : undefined,
+        },
+      };
+    },
+    better(v) {
+      if (!inFabric(v)) return null;
+      const principal = v.auth === "servicePrincipal";
+      // A path holds the lakehouse's name (shop.Lakehouse) or only its id, which does not work as a database.
+      const database = /\/([^/]+)\.Lakehouse(\/|$)/i.exec(String(v.location))?.[1];
+      return {
+        kind: "fabric",
+        title: "This is a Microsoft Fabric lakehouse. Fabric SQL suits it better.",
+        why: "Fabric runs the queries itself, so large tables open faster. Delta Lake connections can also show empty values in tables with renamed columns. Stay with Delta Lake if you need a table's history.",
+        values: {
+          ...(database ? { database } : {}),
+          auth: principal ? "servicePrincipal" : "credentialChain",
+          ...(principal ? { tenantId: v.tenantId ?? "", clientId: v.clientId ?? "", [SECRET]: v[SECRET] ?? "" } : {}),
         },
       };
     },

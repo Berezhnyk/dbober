@@ -50,6 +50,8 @@ describe("searchTypes", () => {
     expect(labels("")).toEqual(["MySQL", "Delta Lake", "Fabric SQL", "Azure Storage"]);
     expect(labels("mariadb")).toEqual(["MySQL"]);
     expect(labels("lake s3")).toEqual(["Delta Lake"]);
+    expect(labels("onelake")).toEqual(["Delta Lake", "Fabric SQL"]);
+    expect(labels("azure data lake")).toEqual(["Delta Lake", "Fabric SQL"]);
     expect(labels("nope")).toEqual([]);
   });
 });

@@ -9,6 +9,7 @@
 ### Changed
 
 - **A new connection window, ready for more types.** You pick the type first, from a list you can search. Every type then has the same three sections: where it is, sign in, and how it shows in DBober. Settings few people change fold into one line that says what they are set to, and the result of **Test connection** stays in view next to the button.
+- When a Delta Lake location is in Microsoft Fabric, the window recommends Fabric SQL and says why. One click switches and takes the sign-in with it.
 - A Delta Lake's storage is read from its location, so there is no separate choice for it, and the ways to sign in follow from it.
 - When you edit a connection and choose another way to sign in, DBober asks for its secret instead of keeping the old one.
 

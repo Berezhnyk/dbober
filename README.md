@@ -76,8 +76,9 @@ A **Delta Lake** connection reads [Delta tables](https://delta.io) through an em
 | Azure Data Lake / Blob | `abfss://container@account.dfs.core.windows.net/path` or `az://container/path` | connection string (a SAS one works), account key, service principal, the Azure CLI (or a managed identity or `AZURE_*` environment variables), or no sign-in for public containers |
 | Google Cloud Storage | `gs://bucket/path` | HMAC key id and secret |
 
-**Microsoft Fabric**: a lakehouse's tables are Delta tables in OneLake. Use the **ABFS path** from the lakehouse's *Tables › Properties* as the location (`abfss://<workspace>@onelake.dfs.fabric.microsoft.com/<lakehouse>/Tables`), and sign in with a service principal or the Azure CLI (`az login` on your computer for the desktop app). The account name `onelake` is filled in from the location. For large tables, use a Fabric SQL connection instead (below).
+**Microsoft Fabric**: a lakehouse's tables are Delta tables in OneLake. Use the **ABFS path** from the lakehouse's *Tables › Properties* as the location (`abfss://<workspace>@onelake.dfs.fabric.microsoft.com/<lakehouse>/Tables`), and sign in with a service principal or the Azure CLI (`az login` on your computer for the desktop app). The account name `onelake` is filled in from the location. A [Fabric SQL](#microsoft-fabric) connection usually suits a lakehouse better, and the form says so when it sees a Fabric address.
 
+- **Known problem**: in a table that is partitioned and has renamed columns (Delta's column mapping), DuckDB can read the partition column as empty, so a filter on it finds no rows and gives no error. For a lakehouse in Fabric, use Fabric SQL.
 - **Querying**: DuckDB SQL in the query tab (`SELECT`, `DESCRIBE`, `SUMMARIZE`, `PIVOT`, `EXPLAIN`). Each table is a view, so `SELECT * FROM orders` and `FROM sales.orders` work. Writes, `ATTACH`, `COPY`, `INSTALL` and reading files outside the lake are refused.
 - **History and time travel**: the **History** tab lists each commit (operation, who, when, rows added and removed). Open any version's data, a query for it, or a comparison with the version before. In a query, `delta_scan('<table path>', version => 3)` reads an earlier version.
 - **Projects and assistants**: Delta connections work in semantic models, reports and conversations like MySQL ones, in DuckDB SQL. The assistant also has a `delta_history` tool.
@@ -93,6 +94,15 @@ The Docker image includes the DuckDB extensions and a demo lake: add a Delta Lak
 | `DBOBER_DUCKDB_THREADS` | 4 | Threads one lake may use. |
 
 ## Microsoft Fabric
+
+Which one to use:
+
+| Your data | Connection |
+| --- | --- |
+| A lakehouse or warehouse in Microsoft Fabric (its address has `fabric.microsoft.com`) | **Fabric SQL** |
+| The history of a lakehouse's tables, or earlier versions of them | **Delta Lake** |
+| Delta tables in Azure Data Lake Storage, outside Fabric (`….dfs.core.windows.net`) | **Delta Lake** |
+| Azure tables, blobs and queues | **Azure Storage** |
 
 A **Fabric SQL** connection reads a lakehouse through its SQL analytics endpoint, or a warehouse. Fabric runs the queries, so a table with many files, or with many deletion vectors from frequent updates, opens much faster than through a Delta Lake connection. It has no commit history or time travel; use a Delta Lake connection for those.
 

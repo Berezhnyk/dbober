@@ -9,7 +9,7 @@ export function searchTypes(query: string): { name: string; types: ConnectionTyp
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const groups = new Map<string, ConnectionType[]>();
   for (const type of CONNECTION_KINDS.map((k) => CONNECTION_TYPES[k])) {
-    const text = `${type.label} ${type.hint} ${type.group}`.toLowerCase();
+    const text = `${type.label} ${type.hint} ${type.group} ${type.keywords ?? ""}`.toLowerCase();
     if (words.every((w) => text.includes(w))) groups.set(type.group, [...(groups.get(type.group) ?? []), type]);
   }
   const order = ["Databases", "Warehouses and lakes", "Storage"];

@@ -11,8 +11,10 @@ export interface ConnectionType {
   label: string;
   /** "a MySQL", "an Azure Storage": the label with its article, for messages. */
   article: string;
-  /** One line for the type picker. */
+  /** One line for the type picker: what it is for. */
   hint: string;
+  /** Other words people search for it with. */
+  keywords?: string;
   group: ConnectionGroup;
   /** An icon in the web UI's lib/icons.ts. */
   icon: "database" | "layers" | "warehouse" | "cloud";
@@ -103,6 +105,8 @@ export interface ConnectionForm {
   write(v: FormValues): Pick<ConnectionInput, "host" | "port" | "user" | "ssl"> & Partial<ConnectionInput>;
   /** Fills the form from a pasted connection string or address; null when it is not one of this type's. */
   detect(text: string): { values: FormValues; summary: string } | null;
+  /** Another type that suits what was filled in better, and what it can take over. Null when this one is right. */
+  better?(v: FormValues): { kind: ConnectionKind; title: string; why: string; values: FormValues } | null;
   /** Fills the form with something to try DBober on. */
   sample?: { label: string; name: string; show: (ctx: FormContext) => boolean; values: (ctx: FormContext) => FormValues };
 }

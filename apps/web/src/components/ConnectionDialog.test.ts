@@ -111,6 +111,23 @@ describe("ConnectionDialog", () => {
     expect(sent().password).toBe("");
   });
 
+  it("recommends Fabric SQL for a lakehouse in Fabric, and takes the sign-in along", async () => {
+    open();
+    await button("Delta Lake").trigger("click");
+    await field("Location").setValue("abfss://lake@acme.dfs.core.windows.net/shop");
+    expect(wrapper.text()).not.toContain("Fabric SQL suits it better");
+    await field("Location").setValue("abfss://ws@onelake.dfs.fabric.microsoft.com/shop.Lakehouse/Tables");
+    expect(wrapper.text()).toContain("Fabric SQL suits it better");
+    await button("Service principal").trigger("click");
+    await field("Tenant id").setValue("t");
+    await field("Client id").setValue("c");
+    await field("Client secret").setValue("s");
+    await button("Use Fabric SQL").trigger("click");
+    await field("Server").setValue("x.datawarehouse.fabric.microsoft.com");
+    await submit();
+    expect(sent()).toMatchObject({ kind: "fabric", password: "s", fabric: { database: "shop", auth: "servicePrincipal", tenantId: "t", clientId: "c" } });
+  });
+
   it("can remove a saved MySQL password", async () => {
     open(saved({ kind: "mysql", host: "db", user: "u" }));
     await field("Remove the saved password").setValue(true);
