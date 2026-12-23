@@ -141,6 +141,7 @@ const ACTIONS = ["RESTRICT", "CASCADE", "SET NULL", "NO ACTION"];
 
       <section v-if="t.delta" class="delta">
         <div class="section__head"><h3>Delta table</h3></div>
+        <div v-for="w in t.warnings" :key="w" class="notice notice--warning" role="note"><Icon name="alert" /><span>{{ w }}</span></div>
         <dl class="facts">
           <div><dt>Location</dt><dd class="mono path">{{ t.delta.path }}</dd></div>
           <div><dt>Version</dt><dd class="num">{{ t.delta.version ?? "?" }}<button class="link" type="button" @click="tab.view = 'history'">history</button></dd></div>

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { SecretBox } from "../src/crypto.ts";
-import { parseConnection, parseTags } from "../src/routes.ts";
+import { parseConnection, parseTags } from "../src/connections/index.ts";
 import { Store } from "../src/store.ts";
 
 const base = { name: "Prod", host: "db", port: 3306, user: "app", color: "none" as const, readOnly: false, ssl: { enabled: false } };

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from "vue";
 import { api, type DraftSource, type DraftTable, type Project } from "../lib/api.ts";
+import { typeOf } from "../lib/connections.ts";
 import { errorText } from "../lib/state.ts";
 import Icon from "./Icon.vue";
 import Modal from "./Modal.vue";
@@ -81,7 +82,7 @@ async function draft() {
         <section v-for="s in shown" :key="s.connection">
           <label class="source">
             <input type="checkbox" :checked="allPicked(s.free)" :indeterminate="!allPicked(s.free) && s.free.some((r) => picked.has(r.key))" :disabled="!s.free.length" @change="toggleAll(s.free)" />
-            <Icon :name="s.kind === 'azure-storage' ? 'cloud' : s.kind === 'delta' ? 'layers' : s.kind === 'fabric' ? 'warehouse' : 'database'" :size="13" />
+            <Icon :name="typeOf(s.kind).icon" :size="13" />
             <strong>{{ s.connection }}</strong>
             <span class="faint small">{{ query ? `${s.rows.length} of ${s.tables.length}` : s.tables.length }} table{{ s.tables.length === 1 ? "" : "s" }}</span>
           </label>

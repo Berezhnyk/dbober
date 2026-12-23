@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Paste an address to connect.** Paste a `mysql://` URL, an Azure Storage connection string or address, a lake location or a Fabric SQL server into the new connection window, and DBober picks the type and fills in everything the text holds: server, database, user, password, encryption settings or service principal. ADO.NET, ODBC, JDBC and URL formats work.
+- **A warning on Delta tables that are misread.** In a partitioned Delta table where a column was renamed, DuckDB can show the partition columns empty or with wrong values, and gives no error. DBober now says so in table data, queries and reports, and tells the assistant.
+
+### Fixed
+
+- A Delta table whose log has no row counts no longer shows a total of 18 quintillion rows or more.
+
+### Changed
+
+- **A new connection window, ready for more types.** You pick the type first, from a list you can search. Every type then has the same three sections: where it is, sign in, and how it shows in DBober. Settings few people change fold into one line that says what they are set to, and the result of **Test connection** stays in view next to the button.
+- When a Delta Lake location is in Microsoft Fabric, the window recommends Fabric SQL and says why. One click switches and takes the sign-in with it.
+- A Delta Lake's storage is read from its location, so there is no separate choice for it, and the ways to sign in follow from it.
+- When you edit a connection and choose another way to sign in, DBober asks for its secret instead of keeping the old one.
+
 ## 0.4.12
 
 ### Fixed

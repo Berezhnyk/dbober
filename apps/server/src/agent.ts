@@ -16,10 +16,11 @@ import { createAzureTools } from "./agent-azure.ts";
 import { connectionAccessHook } from "./assistant-access.ts";
 import type { PasswordAuth } from "./auth.ts";
 import type { AzureStorageService } from "./azure.ts";
+import { CONNECTION_KINDS, typeOf } from "./connections/index.ts";
 import type { SqlEngines } from "./engines.ts";
 import { agentQueries, STOPPED_TEXT } from "./agent-queries.ts";
 import { log } from "./log.ts";
-import { GuardedAzure, GuardedSql, noteText } from "./guarded.ts";
+import { GuardedAzure, GuardedSql, noteText, warningText } from "./guarded.ts";
 import { DbError, toDbError } from "./mysql.ts";
 import { LEVEL_TEXT, Protection } from "./protection.ts";
 import { createProtectionTools } from "./agent-protection.ts";
@@ -63,7 +64,7 @@ Delta Lake connections (type "delta" in list_connections) are read-only lakes qu
 - Each Delta table is a view named schema.table; the schema is "main" for tables right under the lake's location, otherwise its top folder. list_databases lists the schemas, list_tables the tables.
 - Write DuckDB SQL, not MySQL: double quotes for identifiers, date_trunc / strftime for dates, ILIKE, GROUP BY ALL, SUMMARIZE table for a quick profile. Only SELECT, DESCRIBE, SHOW and EXPLAIN run; execute_statement is refused.
 - describe_table shows the Delta version, partition columns and the table path. delta_history lists the commits (version, time, operation, metrics). To read an older state, query FROM delta_scan('<path>', version => N) or delta_scan('<path>', timestamp => TIMESTAMPTZ '2026-01-01 00:00:00+00').
-- Filter on partition columns when you can: Delta skips whole files for them.
+- Filter on partition columns when you can: Delta skips whole files for them. When a tool warns that a table's partition columns are misread, do not filter, group or join on them there, and say so.
 
 Fabric SQL connections (type "fabric" in list_connections) are read-only lakehouses or warehouses in Microsoft Fabric, queried with T-SQL:
 - list_databases lists the schemas of the one lakehouse the connection names. Write tables as schema.table; only dbo may be left out.
@@ -108,7 +109,7 @@ export function createDbTools({ store, agentMaxRows, queryTimeoutMs, ...services
   const listConnections = defineTool({
     name: "list_connections",
     label: "List connections",
-    description: "List the saved connections: id, type (mysql, delta, fabric or azure-storage), name, host, lake location or storage account, default database and whether the connection is read-only. Passwords and keys are never included.",
+    description: `List the saved connections: id, type (${CONNECTION_KINDS.join(", ")}), name, host, lake location or storage account, default database and whether the connection is read-only. Passwords and keys are never included.`,
     readOnly: true,
     parameters: Type.Object({}),
     execute: () => {
@@ -119,7 +120,7 @@ export function createDbTools({ store, agentMaxRows, queryTimeoutMs, ...services
         id: c.id,
         type: c.kind,
         name: c.name,
-        host: c.kind === "azure-storage" ? (c.azure?.accountName ?? "from connection string") : c.kind === "delta" ? (c.delta?.location ?? "") : `${c.host}:${c.port}`,
+        host: c.kind === "fabric" ? `${c.host}:${c.port}` : typeOf(c.kind).address(c),
         user: c.kind === "mysql" ? c.user : "",
         database: c.database ?? c.fabric?.database ?? "",
         read_only: c.readOnly ? "yes" : "no",
@@ -219,7 +220,7 @@ export function createDbTools({ store, agentMaxRows, queryTimeoutMs, ...services
           : []),
       ];
       return {
-        text: lines.join("\n"),
+        text: lines.join("\n") + warningText(t.warnings),
         ui: ui.table({
           title: `${database}.${t.name}`,
           columns: [
@@ -273,7 +274,7 @@ export function createDbTools({ store, agentMaxRows, queryTimeoutMs, ...services
         const result = await db.run(connection_id, sql, { database, maxRows: agentMaxRows, readOnly: true, timeoutMs: queryTimeoutMs, signal: query.signal });
         store.addHistory({ connectionId: connection_id, database: database ?? null, sql, durationMs: result.durationMs, rows: result.results[0]?.rows?.length ?? 0, error: null });
         const set = result.results[0] ?? {};
-        return { text: summarize(set, result.durationMs) + noteText(result.protection), ui: resultTable(set, sql) };
+        return { text: summarize(set, result.durationMs) + noteText(result.protection) + warningText(result.warnings), ui: resultTable(set, sql) };
       } catch (error) {
         if (query.signal.aborted && !ctx.signal.aborted) return { text: STOPPED_TEXT, isError: true };
         return { text: errorText(connection_id, error), isError: true };

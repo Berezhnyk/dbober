@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { azureCliToken } from "../src/azure-cli.ts";
 import { maskSql } from "../src/log-mask.ts";
 import { fillParams } from "../src/reports.ts";
-import { parseConnection } from "../src/routes.ts";
+import { parseConnection } from "../src/connections/index.ts";
 import { splitStatements } from "../src/sql.ts";
 import { bracket, isReadOnlyTsql, splitTsql } from "../src/tsql.ts";
 

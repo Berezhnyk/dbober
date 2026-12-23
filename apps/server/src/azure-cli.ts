@@ -1,3 +1,4 @@
+import { TENANT } from "./connections/common.ts";
 import { execFile } from "node:child_process";
 import { DbError } from "./mysql.ts";
 
@@ -6,9 +7,6 @@ export interface CliToken {
   /** Milliseconds since the epoch. */
   expiresAt: number;
 }
-
-/** What may stand in `az --tenant`: on Windows the command goes through a shell. */
-export const TENANT = /^[\w.-]+$/;
 
 /**
  * Gets an Azure access token (for Azure Storage unless told otherwise) from the Azure CLI (`az login`). DuckDB's Azure extension can

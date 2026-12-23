@@ -44,14 +44,16 @@ Shared classes live in [`base.css`](../apps/web/src/styles/base.css); larger pie
 | `.badge` | neutral, `--accent`, `--warning`, `--danger`, `--success` | Text, never colour alone |
 | `.tag-dot` + `data-color` | six tags | Paired with the connection name |
 | `.notice` | info, `--success`, `--warning`, `--danger` | `role="alert"` for errors, `status` otherwise |
-| `Modal` | width, description, footer slot | Native `<dialog>`: focus trap, Escape closes |
+| `Modal` | width, height, description, title and footer slots | Native `<dialog>`: focus trap, Escape closes |
 | `SqlPreviewDialog` | normal, danger | Shows the SQL before anything runs |
 | `DataGrid` | read-only, editable; sortable; new/deleted/edited rows | `role="grid"`; arrows, Page Up/Down, Home/End, Enter or F2 to edit, Delete for NULL, Cmd/Ctrl+C |
 | `SchemaTree` | connection, database, table/view nodes; loading, error, empty | `role="tree"`; actions in a menu button and on right-click |
 | `SqlEditor` | normal, read-only | CodeMirror; Cmd/Ctrl+Enter, Shift+Cmd/Ctrl+Enter, Cmd/Ctrl+/ |
 | `LogsDialog` | filter by kind; rows that unfold; empty, loading, error | Rows are native `<details>`; the kind is text, not only colour |
 | `CommandPalette` | — | Combobox with `aria-activedescendant` |
-| `ConnectionDialog` type picker | MySQL, Azure Storage (radio cards, shown when creating) | Native radios, visually hidden; focus ring on the card |
+| `ConnectionTypePicker` | all types by group; search; address recognised, not recognised; no match | Types are buttons; what a pasted address means is announced; Enter takes it, or the first match |
+| `ConnectionDialog` | new, edit; one section each for where it is, sign in, and in DBober; test passed, failed | Fixed size, so it doesn't jump between types; colours are native radios with names; the result is announced |
+| `ConnectionFields` | text, secret, number, select, checkbox, text area, note, fold | Drawn from the type's definition; a fold says its current value while closed, and never holds a required field |
 | `McpDialog` | off, on; port taken (danger notice); data changes allowed (warning notice); token just made (success notice) or hidden; setup per client | Permissions are native checkboxes in a `fieldset`; the setup text is focusable and has a Copy button |
 | `AzurePane` | header for Azure table, container and queue tabs: icon, name, kind badge, account, read-only badge, actions slot | `h2` title |
 | `ODataInput` | one-line CodeMirror; suggestions for properties, operators and values; mistakes underlined, the first one spelled out in a strip below with **Fix it** | Enter runs, or picks the highlighted suggestion; Tab picks one too, otherwise it moves on |

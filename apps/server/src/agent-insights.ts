@@ -19,7 +19,7 @@ import type { PasswordAuth } from "./auth.ts";
 import { log } from "./log.ts";
 import { protectedMark } from "./agent.ts";
 import { createProtectionTools } from "./agent-protection.ts";
-import { noteText } from "./guarded.ts";
+import { noteText, warningText } from "./guarded.ts";
 import { DbError, toDbError, type MySqlService } from "./mysql.ts";
 import { formatItem, KNOWLEDGE_KINDS, type KnowledgeService } from "./knowledge.ts";
 import { diffLines, withContext } from "./diff.ts";
@@ -257,6 +257,7 @@ export function createInsightsTools({ store, projects, knowledge, agentMaxRows }
         return [
           `${db}.${t.name} ~${t.rows ?? "?"} rows`,
           ...t.columns.map((c) => `- ${c.name} ${c.type}${c.nullable ? "" : " NOT NULL"}${c.key ? ` [${c.key}]` : ""}${protectedMark(c.protected)}${c.comment ? ` — ${c.comment}` : ""}`),
+          ...(t.warnings ?? []).map((w) => `WARNING: ${w}`),
           ...t.foreignKeys.map((f) => `FK (${f.columns.join(", ")}) -> ${f.refTable}(${f.refColumns.join(", ")})`),
           ...(t.delta
             ? [`Delta table at ${t.delta.path}, version ${t.delta.version ?? "?"}, partitioned by ${t.delta.partitionColumns.join(", ") || "nothing"}. Query it as ${db}.${t.name} with DuckDB SQL.`]
@@ -796,7 +797,7 @@ function summarize(data: WidgetData): string {
     lines.push(line);
   }
   const scan = data.scanned != null ? ` Read ${data.scanned} entities${data.partial ? " and stopped at the scan limit, so the result is PARTIAL: narrow the filter" : ""}.` : "";
-  return `${data.rows.length} row(s)${data.truncated ? " (cut off at the row limit)" : ""} in ${data.durationMs} ms.${scan}\n${header}\n${lines.join("\n")}${noteText(data.protection)}`;
+  return `${data.rows.length} row(s)${data.truncated ? " (cut off at the row limit)" : ""} in ${data.durationMs} ms.${scan}\n${header}\n${lines.join("\n")}${noteText(data.protection)}${warningText(data.warnings)}`;
 }
 
 function resultTable(data: WidgetData) {

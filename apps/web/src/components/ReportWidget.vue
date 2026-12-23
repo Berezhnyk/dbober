@@ -233,6 +233,7 @@ const isTable = computed(() => props.widget.type === "table" || (props.widget.ty
       </table>
     </div>
 
+    <p v-for="w in data?.warnings" :key="w" class="widget__notes widget__caveat"><Icon name="alert" :size="11" /> {{ w }}</p>
     <p v-if="protectionNote" class="widget__notes widget__protected"><Icon name="shield" :size="11" /> {{ protectionNote }}</p>
 
     <p v-if="notes.length" class="widget__notes">

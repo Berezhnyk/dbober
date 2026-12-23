@@ -1,6 +1,7 @@
 import { ClientSecretCredential, DefaultAzureCredential, type TokenCredential } from "@azure/identity";
 import type { Connection as TdsConnection, ConnectionConfiguration } from "tedious";
 import { azureCliToken, type CliToken } from "./azure-cli.ts";
+import { FABRIC_HOST } from "./connections/fabric.ts";
 import { log } from "./log.ts";
 import { DbError, toJsonValue, type QueryOptions } from "./mysql.ts";
 import type { Store } from "./store.ts";
@@ -29,8 +30,6 @@ export interface FabricConfig {
 }
 
 const RESOURCE = "https://database.windows.net";
-/** A token is only ever sent to Fabric: these servers get the person's own Azure SQL sign-in. */
-export const FABRIC_HOST = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.fabric\.microsoft\.com$/i;
 const RENEW_BEFORE_MS = 5 * 60_000;
 /** The endpoint can take a while to wake up. */
 const CONNECT_MS = 45_000;
@@ -87,10 +86,6 @@ export class FabricService {
   constructor(store: Store, config: FabricConfig = {}) {
     this.store = store;
     this.config = config;
-  }
-
-  isFabric(id: string): boolean {
-    return this.store.getConnection(id)?.kind === "fabric";
   }
 
   async forget(id: string) {

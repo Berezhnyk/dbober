@@ -1,77 +1,91 @@
 import { randomUUID } from "node:crypto";
+import { typeOf } from "./connections/index.ts";
 import type { DeltaService } from "./delta.ts";
 import { FabricService } from "./fabric.ts";
 import { log } from "./log.ts";
 import { DbError, MySqlService, type QueryOptions } from "./mysql.ts";
 import type { Store } from "./store.ts";
-import type { ColumnInfo, ConnectionInput, ConnectionTestResult, QueryResult, Relations, RowChange, RowsPage, RowsQuery, TableDetails, TableSummary } from "./types.ts";
+import type { ColumnInfo, ConnectionInput, ConnectionKind, ConnectionTestResult, QueryResult, Relations, RowChange, RowsPage, RowsQuery, TableDetails, TableSummary } from "./types.ts";
+
+/** What an engine other than MySQL offers. All of them only read. */
+export interface ReadEngine {
+  test(input: ConnectionInput, savedId?: string): Promise<ConnectionTestResult>;
+  databases(id: string, includeSystem?: boolean): Promise<string[]>;
+  tables(id: string, schema: string): Promise<TableSummary[]>;
+  columns(id: string, schema: string, table: string): Promise<ColumnInfo[]>;
+  table(id: string, schema: string, table: string): Promise<TableDetails>;
+  relations(id: string, schema: string): Promise<Relations>;
+  run(id: string, script: string, options: QueryOptions): Promise<QueryResult>;
+  /** False when the run is not one of this engine's. */
+  cancel(runId: string): boolean;
+  rows(id: string, schema: string, table: string, q: RowsQuery): Promise<RowsPage>;
+  /** The total of a page that came with `countLater`. */
+  count(id: string, schema: string, table: string, q: RowsQuery, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<number | null>;
+  forget(id: string): Promise<void>;
+  closeAll(): Promise<void>;
+}
 
 /**
- * The SQL connections: MySQL, Delta Lake through DuckDB, and Microsoft Fabric. Everything that browses or queries
- * tables (the API, the assistants, projects and reports) talks to this, and each call goes to
- * the engine of the connection's kind. Delta Lake and Fabric connections are read-only.
+ * The SQL connections. Everything that browses or queries tables (the API, the assistants, projects
+ * and reports) talks to this, and each call goes to the engine of the connection's kind: one of
+ * `engines`, or MySQL.
  */
 export class SqlEngines extends MySqlService {
   readonly delta: DeltaService;
-  readonly fabric: FabricService;
+  private readonly engines: Partial<Record<ConnectionKind, ReadEngine>>;
 
   constructor(store: Store, delta: DeltaService, fabric = new FabricService(store)) {
     super(store);
     this.delta = delta;
-    this.fabric = fabric;
+    this.engines = { delta, fabric };
   }
 
-  private isDelta(id: string) {
-    return this.delta.isDelta(id);
+  /** The engine of a connection that is not MySQL's. */
+  private engine(id: string): ReadEngine | undefined {
+    const kind = this.store.getConnection(id)?.kind;
+    return kind && this.engines[kind];
   }
 
   override async forget(id: string) {
-    await Promise.all([super.forget(id), this.delta.forget(id), this.fabric.forget(id)]);
+    await Promise.all([super.forget(id), ...Object.values(this.engines).map((e) => e.forget(id))]);
   }
 
   override async closeAll() {
-    await Promise.all([super.closeAll(), this.delta.closeAll(), this.fabric.closeAll()]);
+    await Promise.all([super.closeAll(), ...Object.values(this.engines).map((e) => e.closeAll())]);
   }
 
   override test(input: ConnectionInput, savedId?: string): Promise<ConnectionTestResult> {
-    if (input.kind === "fabric") return this.fabric.test(input, savedId);
-    return input.kind === "delta" ? this.delta.test(input, savedId) : super.test(input, savedId);
+    return this.engines[input.kind ?? "mysql"]?.test(input, savedId) ?? super.test(input, savedId);
   }
 
   override databases(id: string, includeSystem = false): Promise<string[]> {
-    if (this.fabric.isFabric(id)) return this.fabric.databases(id, includeSystem);
-    return this.isDelta(id) ? this.delta.databases(id) : super.databases(id, includeSystem);
+    return this.engine(id)?.databases(id, includeSystem) ?? super.databases(id, includeSystem);
   }
 
   override tables(id: string, schema: string): Promise<TableSummary[]> {
-    if (this.fabric.isFabric(id)) return this.fabric.tables(id, schema);
-    return this.isDelta(id) ? this.delta.tables(id, schema) : super.tables(id, schema);
+    return this.engine(id)?.tables(id, schema) ?? super.tables(id, schema);
   }
 
   override columns(id: string, schema: string, table: string): Promise<ColumnInfo[]> {
-    if (this.fabric.isFabric(id)) return this.fabric.columns(id, schema, table);
-    return this.isDelta(id) ? this.delta.columns(id, schema, table) : super.columns(id, schema, table);
+    return this.engine(id)?.columns(id, schema, table) ?? super.columns(id, schema, table);
   }
 
   override table(id: string, schema: string, table: string): Promise<TableDetails> {
-    if (this.fabric.isFabric(id)) return this.fabric.table(id, schema, table);
-    return this.isDelta(id) ? this.delta.table(id, schema, table) : super.table(id, schema, table);
+    return this.engine(id)?.table(id, schema, table) ?? super.table(id, schema, table);
   }
 
   override relations(id: string, schema: string): Promise<Relations> {
-    if (this.fabric.isFabric(id)) return this.fabric.relations(id, schema);
-    return this.isDelta(id) ? this.delta.relations(id, schema) : super.relations(id, schema);
+    return this.engine(id)?.relations(id, schema) ?? super.relations(id, schema);
   }
 
-  /** On Delta Lake and Fabric `database` is ignored: tables are always `schema.table` (or just `table` in main or dbo). */
+  /** On engines other than MySQL `database` is ignored: tables are always `schema.table` (or just `table` in the default schema). */
   override run(id: string, script: string, options: QueryOptions): Promise<QueryResult> {
     if (!options.signal && !options.timeoutMs) return this.engineRun(id, script, options);
     return this.guarded(id, script, options);
   }
 
   private engineRun(id: string, script: string, options: QueryOptions): Promise<QueryResult> {
-    if (this.fabric.isFabric(id)) return this.fabric.run(id, script, options);
-    return this.isDelta(id) ? this.delta.run(id, script, options) : super.run(id, script, options);
+    return this.engine(id)?.run(id, script, options) ?? super.run(id, script, options);
   }
 
   /**
@@ -111,28 +125,30 @@ export class SqlEngines extends MySqlService {
   }
 
   override async cancel(runId: string): Promise<boolean> {
-    return this.fabric.cancel(runId) || this.delta.cancel(runId) || super.cancel(runId);
+    return Object.values(this.engines).some((e) => e.cancel(runId)) || super.cancel(runId);
   }
 
   override rows(id: string, schema: string, table: string, q: RowsQuery): Promise<RowsPage> {
-    if (this.fabric.isFabric(id)) return this.fabric.rows(id, schema, table, q);
-    return this.isDelta(id) ? this.delta.rows(id, schema, table, q) : super.rows(id, schema, table, q);
+    return this.engine(id)?.rows(id, schema, table, q) ?? super.rows(id, schema, table, q);
   }
 
   /** The total of a page that came with `countLater`. */
   override countRows(id: string, schema: string, table: string, q: RowsQuery, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<number | null> {
-    if (this.fabric.isFabric(id)) return this.fabric.count(id, schema, table, q, options);
-    return this.isDelta(id) ? this.delta.count(id, schema, table, q, options) : super.countRows(id, schema, table, q, options);
+    return this.engine(id)?.count(id, schema, table, q, options) ?? super.countRows(id, schema, table, q, options);
   }
 
   override async rowChangesSql(id: string, schema: string, table: string, changes: RowChange[]): Promise<string[]> {
-    if (this.isDelta(id) || this.fabric.isFabric(id)) throw readOnly();
+    if (this.engine(id)) throw this.readOnlyError(id);
     return super.rowChangesSql(id, schema, table, changes);
   }
 
   override async executeInTransaction(id: string, schema: string | null, statements: string[]) {
-    if (this.isDelta(id) || this.fabric.isFabric(id)) throw readOnly();
+    if (this.engine(id)) throw this.readOnlyError(id);
     return super.executeInTransaction(id, schema, statements);
+  }
+
+  private readOnlyError(id: string) {
+    return new DbError(`${typeOf(this.store.getConnection(id)?.kind).label} connections are read-only.`, { code: "read_only", status: 403 });
   }
 }
 
@@ -145,8 +161,4 @@ function stopped() {
 
 function timedOut(ms: number) {
   return new DbError(`The query ran past the ${Math.round(ms / 1000)} s time limit and was stopped.`, { code: "timeout" });
-}
-
-function readOnly() {
-  return new DbError("Delta Lake and Fabric SQL connections are read-only.", { code: "read_only", status: 403 });
 }

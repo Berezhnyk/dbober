@@ -8,7 +8,7 @@ import { createLogsApi, describeAzureCall, describeSqlCall, exportText } from ".
 import { maskMessage, maskSql, redactSecrets, stackFrames } from "../src/log-mask.ts";
 import { EventLog } from "../src/log.ts";
 import { DbError, toDbError } from "../src/mysql.ts";
-import { parseConnection } from "../src/routes.ts";
+import { parseConnection } from "../src/connections/index.ts";
 import { Store } from "../src/store.ts";
 
 const dir = () => mkdtempSync(join(tmpdir(), "dbober-log-"));

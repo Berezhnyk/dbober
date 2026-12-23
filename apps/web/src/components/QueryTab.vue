@@ -4,6 +4,7 @@ import { computed, onMounted, ref, shallowRef, watch } from "vue";
 import { ApiError, api, type HistoryEntry, type ResultSet, type SavedQuery } from "../lib/api.ts";
 import { defaultSchema } from "../lib/dialect.ts";
 import { toCsv, toJson } from "../lib/export.ts";
+import { typeOf } from "../lib/connections.ts";
 import { askAi, connectionById, errorText, loadDatabases, loadSchema, refreshSchema, saveFile, schemaVersion, state, toast, type Tab } from "../lib/state.ts";
 import DataGrid from "./DataGrid.vue";
 import Icon from "./Icon.vue";
@@ -15,6 +16,8 @@ const props = defineProps<{ tab: Tab }>();
 const editor = ref<InstanceType<typeof SqlEditor>>();
 const running = ref<string | null>(null);
 const results = shallowRef<ResultSet[]>([]);
+/** Why values in the results may be wrong. */
+const warnings = shallowRef<string[]>([]);
 const resultIndex = ref(0);
 const duration = ref<number | null>(null);
 const error = ref<{ message: string; sql: string } | null>(null);
@@ -58,10 +61,12 @@ async function run(sql: string) {
   const runId = Math.random().toString(36).slice(2);
   running.value = runId;
   error.value = null;
+  warnings.value = [];
   lastSql.value = sql;
   try {
     const r = await api.query(props.tab.connectionId, sql, props.tab.database, runId);
     results.value = r.results;
+    warnings.value = r.warnings ?? [];
     resultIndex.value = Math.max(0, r.results.findLastIndex((x) => x.fields));
     duration.value = r.durationMs;
     if (/\b(create|alter|drop|rename|truncate)\b/i.test(sql)) void refreshSchema(props.tab.connectionId, props.tab.database);
@@ -143,7 +148,7 @@ function exportResult(kind: "csv" | "json") {
 
 function fixWithAi() {
   if (!error.value) return;
-  askAi(`This query failed on ${connection.value?.name ?? "the connection"}${props.tab.database ? `, database ${props.tab.database}` : ""}:\n\n\`\`\`sql\n${error.value.sql}\n\`\`\`\n\n${connection.value?.kind === "delta" ? "DuckDB (Delta Lake)" : "MySQL"} said: ${error.value.message}\n\nWhy, and what is the corrected query?`);
+  askAi(`This query failed on ${connection.value?.name ?? "the connection"}${props.tab.database ? `, database ${props.tab.database}` : ""}:\n\n\`\`\`sql\n${error.value.sql}\n\`\`\`\n\n${connection.value?.kind === "delta" ? "DuckDB (Delta Lake)" : typeOf(connection.value?.kind).label} said: ${error.value.message}\n\nWhy, and what is the corrected query?`);
 }
 
 function explainWithAi() {
@@ -239,6 +244,7 @@ defineExpose({ runCurrent, runAll });
             <pre>{{ error.message }}</pre>
             <button class="btn btn--sm" type="button" @click="fixWithAi"><Icon name="sparkles" :size="14" /> Fix with AI</button>
           </div>
+          <div v-for="w in warnings" :key="w" class="notice notice--warning query__error" role="status"><Icon name="alert" /><span>{{ w }}</span></div>
           <div class="query__grid">
             <DataGrid v-if="current?.fields" :fields="current.fields" :rows="current.rows ?? []" />
             <div v-else-if="!error && !current && !running" class="empty">

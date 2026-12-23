@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { api, type AzureKind, type Connection, type TableSummary } from "../lib/api.ts";
+import { typeOf } from "../lib/connections.ts";
 import { defaultSchema, firstRows } from "../lib/dialect.ts";
 import type { IconName } from "../lib/icons.ts";
 import {
@@ -338,11 +339,9 @@ function formatRows(n: number | null) {
               <Icon :name="isOpen(`c:${c.id}`) ? 'chevronDown' : 'chevronRight'" :size="12" class="node__chevron" />
               <span class="tag-dot" />
               <span class="node__name">{{ c.name }}</span>
-              <Icon v-if="c.kind === 'azure-storage'" name="cloud" :size="13" class="faint" label="Azure Storage" />
-              <Icon v-else-if="c.kind === 'delta'" name="layers" :size="13" class="faint" label="Delta Lake" />
-              <Icon v-else-if="c.kind === 'fabric'" name="warehouse" :size="13" class="faint" label="Fabric SQL" />
+              <Icon v-if="c.kind !== 'mysql'" :name="typeOf(c.kind).icon" :size="13" class="faint" :label="typeOf(c.kind).label" />
               <Icon v-if="levelOf(c.id, target('connection'))" name="shield" :size="12" class="node__shield" label="Hidden from agents and reports" />
-              <Icon v-if="c.readOnly && c.kind !== 'delta' && c.kind !== 'fabric'" name="lock" :size="12" class="faint" label="Read-only" />
+              <Icon v-if="c.readOnly && !typeOf(c.kind).readOnly" name="lock" :size="12" class="faint" label="Read-only" />
             </button>
             <button v-if="c.suggestedCount" class="node__suggested badge badge--warning" type="button" :title="`${c.suggestedCount} suggested protection ${c.suggestedCount === 1 ? 'rule' : 'rules'} to review`" @click="openProtection(c.id)">
               <Icon name="shield" :size="11" /> {{ c.suggestedCount }}

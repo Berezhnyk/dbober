@@ -1,11 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isKind, SETTINGS_KEYS } from "./connections/index.ts";
 import type { SecretBox } from "./crypto.ts";
 import type {
-  AzureStorageOptions,
-  DeltaLakeOptions,
-  FabricOptions,
   Connection,
   ConnectionInput,
   ConversationMeta,
@@ -205,9 +203,8 @@ export class Store {
   private migrate() {
     const columns = new Set((this.db.prepare("PRAGMA table_info(connections)").all() as Row[]).map((r) => String(r.name)));
     if (!columns.has("kind")) this.db.exec("ALTER TABLE connections ADD COLUMN kind TEXT NOT NULL DEFAULT 'mysql'");
-    if (!columns.has("azure")) this.db.exec("ALTER TABLE connections ADD COLUMN azure TEXT");
-    if (!columns.has("delta")) this.db.exec("ALTER TABLE connections ADD COLUMN delta TEXT");
-    if (!columns.has("fabric")) this.db.exec("ALTER TABLE connections ADD COLUMN fabric TEXT");
+    // Each type's own settings, as JSON.
+    for (const key of SETTINGS_KEYS) if (!columns.has(key)) this.db.exec(`ALTER TABLE connections ADD COLUMN ${key} TEXT`);
     if (!columns.has("assistant")) this.db.exec("ALTER TABLE connections ADD COLUMN assistant INTEGER NOT NULL DEFAULT 1");
     if (!columns.has("tags")) this.db.exec("ALTER TABLE connections ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'");
     if (!columns.has("agent_user")) this.db.exec("ALTER TABLE connections ADD COLUMN agent_user TEXT");
@@ -279,8 +276,8 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, fabric, tags, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, ${SETTINGS_KEYS.join(", ")}, tags, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${SETTINGS_KEYS.map(() => "?").join(", ")}, ?, ?, ?)`,
       )
       .run(
         id,
@@ -295,9 +292,7 @@ export class Store {
         input.readOnly ? 1 : 0,
         input.assistant === false ? 0 : 1,
         JSON.stringify(input.ssl ?? { enabled: false }),
-        input.azure ? JSON.stringify(input.azure) : null,
-        input.delta ? JSON.stringify(input.delta) : null,
-        input.fabric ? JSON.stringify(input.fabric) : null,
+        ...SETTINGS_KEYS.map((k) => (input[k] ? JSON.stringify(input[k]) : null)),
         JSON.stringify(input.tags ?? []),
         now,
         now,
@@ -310,7 +305,7 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `UPDATE connections SET name = ?, host = ?, port = ?, user = ?, database = ?, color = ?, read_only = ?, assistant = ?, ssl = ?, azure = ?, delta = ?, fabric = ?, tags = ?, updated_at = ?
+        `UPDATE connections SET name = ?, host = ?, port = ?, user = ?, database = ?, color = ?, read_only = ?, assistant = ?, ssl = ?, ${SETTINGS_KEYS.map((k) => `${k} = ?`).join(", ")}, tags = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -323,9 +318,7 @@ export class Store {
         input.readOnly ? 1 : 0,
         input.assistant === false ? 0 : 1,
         JSON.stringify(input.ssl ?? { enabled: false }),
-        input.azure ? JSON.stringify(input.azure) : null,
-        input.delta ? JSON.stringify(input.delta) : null,
-        input.fabric ? JSON.stringify(input.fabric) : null,
+        ...SETTINGS_KEYS.map((k) => (input[k] ? JSON.stringify(input[k]) : null)),
         JSON.stringify(input.tags ?? []),
         now,
         id,
@@ -344,8 +337,8 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, fabric, tags, agent_user, agent_password, created_at, updated_at)
-         SELECT ?, kind, ?, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, fabric, tags, agent_user, agent_password, ?, ? FROM connections WHERE id = ?`,
+        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, ${SETTINGS_KEYS.join(", ")}, tags, agent_user, agent_password, created_at, updated_at)
+         SELECT ?, kind, ?, host, port, user, password, database, color, read_only, assistant, ssl, ${SETTINGS_KEYS.join(", ")}, tags, agent_user, agent_password, ?, ? FROM connections WHERE id = ?`,
       )
       .run(copyId, name?.trim() || this.copyName("connections", source.name), now, now, id);
     // The copy reads the same data, so it gets the same protection.
@@ -831,7 +824,7 @@ export class Store {
 function toConnection(r: Row): Connection {
   return {
     id: String(r.id),
-    kind: r.kind === "azure-storage" || r.kind === "delta" || r.kind === "fabric" ? r.kind : "mysql",
+    kind: isKind(r.kind) ? r.kind : "mysql",
     name: String(r.name),
     host: String(r.host),
     port: Number(r.port),
@@ -843,9 +836,7 @@ function toConnection(r: Row): Connection {
     readOnly: Number(r.read_only) === 1,
     assistant: r.assistant === undefined || r.assistant === null || Number(r.assistant) === 1,
     ssl: JSON.parse(String(r.ssl ?? '{"enabled":false}')) as SslOptions,
-    ...(r.azure ? { azure: JSON.parse(String(r.azure)) as AzureStorageOptions } : {}),
-    ...(r.delta ? { delta: JSON.parse(String(r.delta)) as DeltaLakeOptions } : {}),
-    ...(r.fabric ? { fabric: JSON.parse(String(r.fabric)) as FabricOptions } : {}),
+    ...Object.fromEntries(SETTINGS_KEYS.filter((k) => r[k]).map((k) => [k, JSON.parse(String(r[k]))])),
     protectedCount: Number(r.protected_count ?? 0),
     suggestedCount: Number(r.suggested_count ?? 0),
     createdAt: String(r.created_at),

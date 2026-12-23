@@ -311,6 +311,8 @@ export interface TableDetails extends TableSummary {
   ddl: string;
   /** Set for Delta tables. */
   delta?: DeltaTableInfo;
+  /** What not to trust in this table's values. */
+  warnings?: string[];
 }
 
 export interface Relations {
@@ -344,6 +346,8 @@ export interface ResultSet {
 export interface QueryResult {
   results: ResultSet[];
   durationMs: number;
+  /** Why values in the results may be wrong. */
+  warnings?: string[];
   /** Set for agents and reports when protected tables were read. */
   protection?: ProtectionNote;
 }
@@ -888,6 +892,8 @@ export interface WidgetData {
   scanned?: number;
   /** Azure: true when the scan stopped at the entity limit, so aggregates cover only part of the table. */
   partial?: boolean;
+  /** Why values may be wrong. */
+  warnings?: string[];
   protection?: ProtectionNote;
 }
 

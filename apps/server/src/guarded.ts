@@ -445,6 +445,11 @@ function entityNote(table: string, names: string[], fields: Map<string, { name: 
   };
 }
 
+/** Tells an agent why values in a result may be wrong. */
+export function warningText(warnings: string[] | undefined): string {
+  return warnings?.length ? `\n\nWARNING, tell the person: ${warnings.join("\nWARNING: ")}` : "";
+}
+
 /** What a result was changed by, in one line for an agent. */
 export function noteText(note: ProtectionNote | undefined): string {
   if (!note) return "";

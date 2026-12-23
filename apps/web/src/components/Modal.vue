@@ -3,7 +3,7 @@ import { onMounted, ref } from "vue";
 import Icon from "./Icon.vue";
 
 /** A modal dialog on the native <dialog>: focus is trapped, Escape closes it. */
-const props = withDefaults(defineProps<{ title: string; width?: string; description?: string }>(), { width: "520px" });
+const props = withDefaults(defineProps<{ title: string; width?: string; /** Keeps this height whatever is inside, where the window allows it. */ height?: string; description?: string }>(), { width: "520px" });
 const emit = defineEmits<{ close: [] }>();
 const dialog = ref<HTMLDialogElement>();
 
@@ -17,10 +17,10 @@ function onCancel(event: Event) {
 
 <template>
   <dialog ref="dialog" class="modal" :style="{ width: props.width }" :aria-label="props.title" @cancel="onCancel" @mousedown.self="emit('close')">
-    <div class="modal__frame">
+    <div class="modal__frame" :style="{ height: props.height }">
       <header class="modal__head">
         <div>
-          <h2>{{ props.title }}</h2>
+          <slot name="title"><h2>{{ props.title }}</h2></slot>
           <p v-if="props.description" class="muted">{{ props.description }}</p>
         </div>
         <button class="btn btn--ghost btn--icon btn--sm" type="button" aria-label="Close" @click="emit('close')">
@@ -72,6 +72,7 @@ function onCancel(event: Event) {
 }
 .modal__body {
   padding: var(--space-2) var(--space-4) var(--space-4);
+  flex: 1;
   min-height: 0;
 }
 .modal__foot {
