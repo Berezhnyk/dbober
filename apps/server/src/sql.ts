@@ -1,5 +1,6 @@
 /** SQL text helpers: quoting, statement splitting and classification. MySQL dialect; tsql.ts has Fabric's. */
 
+import { typeOf } from "./connections/index.ts";
 import { isReadOnlyTsql, splitTsql } from "./tsql.ts";
 import type { ConnectionKind } from "./types.ts";
 
@@ -7,7 +8,7 @@ import type { ConnectionKind } from "./types.ts";
 export type SqlDialect = "mysql" | "duckdb" | "tsql";
 
 export function dialectOf(kind: ConnectionKind | undefined): SqlDialect {
-  return kind === "delta" ? "duckdb" : kind === "fabric" ? "tsql" : "mysql";
+  return typeOf(kind).dialect ?? "mysql";
 }
 
 export interface SqlStatement {

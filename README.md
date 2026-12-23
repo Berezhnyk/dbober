@@ -2,7 +2,7 @@
 
 A lightweight web client for MySQL, Azure Storage, Delta Lake and Microsoft Fabric, with an AI assistant built in.
 
-- **Connections**: save as many MySQL servers, Azure Storage accounts, Delta lakes and Fabric lakehouses as you like. Passwords are encrypted on the server (AES-256-GCM) and never sent back to the browser or the assistant. Give them a colour, group them in the sidebar by tags of your own (`production`, `client A`, ...), and mark production as read-only.
+- **Connections**: save as many MySQL servers, Azure Storage accounts, Delta lakes and Fabric lakehouses as you like. Passwords are encrypted on the server (AES-256-GCM) and never sent back to the browser or the assistant. Give them a colour, group them in the sidebar by tags of your own (`production`, `client A`, ...), and mark production as read-only. To add one, pick its type or paste its address, such as `mysql://user@host/shop`.
 - **Browse and edit**: a schema tree, a fast data grid with filters, sorting and paging, inline editing, and structure editing (columns, indexes, foreign keys, create/rename/drop) that always shows the SQL before it runs.
 - **Query**: a CodeMirror editor with MySQL highlighting and schema autocomplete, multiple result sets, cancel, history, saved queries, CSV/JSON export.
 - **Relations**: an ER diagram of each database from its foreign keys, with focus on one table and its neighbours.
@@ -52,7 +52,7 @@ A MySQL on your own machine is reachable from the container as `host.docker.inte
 
 **Back up and restore** (the disk icon at the top right) saves connections, saved queries and projects, with their models, reports and knowledge, to a JSON file. Passwords and keys go in only if you choose a passphrase, which seals them, so the file can move to another DBober. Restoring adds what is missing and leaves the rest alone.
 
-The demo profile also starts [Azurite](https://github.com/Azure/Azurite), the Azure Storage emulator, and fills it with sample tables (`Customers`, `Devices`), blob containers (`invoices`, `assets`) and queues (`orders-to-ship`, `emails`). Add an **Azure Storage** connection, choose **Connection string** and press **Fill in Azurite** (host `azurite`).
+The demo profile also starts [Azurite](https://github.com/Azure/Azurite), the Azure Storage emulator, and fills it with sample tables (`Customers`, `Devices`), blob containers (`invoices`, `assets`) and queues (`orders-to-ship`, `emails`). Add an **Azure Storage** connection, choose **Connection string** and press **Fill in Azurite**.
 
 ## Desktop app
 
@@ -72,11 +72,11 @@ A **Delta Lake** connection reads [Delta tables](https://delta.io) through an em
 | Storage | Location | Sign in with |
 | --- | --- | --- |
 | Local folder | `/lake/shop` | nothing. In Docker, mount the lake under `/lake` (`-v /path/to/lake:/lake:ro`); other folders are refused unless listed in `DBOBER_DELTA_LOCAL_ROOTS`. |
-| Amazon S3, MinIO, Cloudflare R2 | `s3://bucket/path` | access key id and secret (with region, endpoint and path-style addressing for MinIO and R2), or anonymous for public buckets |
-| Azure Data Lake / Blob | `abfss://container@account.dfs.core.windows.net/path` or `az://container/path` | connection string (a SAS one works), account key, service principal, the default credential chain, or anonymous for public containers |
+| Amazon S3, MinIO, Cloudflare R2 | `s3://bucket/path` | access key id and secret (with region, endpoint and path-style addressing for MinIO and R2), or no sign-in for public buckets |
+| Azure Data Lake / Blob | `abfss://container@account.dfs.core.windows.net/path` or `az://container/path` | connection string (a SAS one works), account key, service principal, the Azure CLI (or a managed identity or `AZURE_*` environment variables), or no sign-in for public containers |
 | Google Cloud Storage | `gs://bucket/path` | HMAC key id and secret |
 
-**Microsoft Fabric**: a lakehouse's tables are Delta tables in OneLake. Use Azure storage, the **ABFS path** from the lakehouse's *Tables › Properties* as the location (`abfss://<workspace>@onelake.dfs.fabric.microsoft.com/<lakehouse>/Tables`), and a service principal or the default credential chain (`az login` on your computer for the desktop app). The account name `onelake` is filled in from the location. For large tables, use a Fabric SQL connection instead (below).
+**Microsoft Fabric**: a lakehouse's tables are Delta tables in OneLake. Use the **ABFS path** from the lakehouse's *Tables › Properties* as the location (`abfss://<workspace>@onelake.dfs.fabric.microsoft.com/<lakehouse>/Tables`), and sign in with a service principal or the Azure CLI (`az login` on your computer for the desktop app). The account name `onelake` is filled in from the location. For large tables, use a Fabric SQL connection instead (below).
 
 - **Querying**: DuckDB SQL in the query tab (`SELECT`, `DESCRIBE`, `SUMMARIZE`, `PIVOT`, `EXPLAIN`). Each table is a view, so `SELECT * FROM orders` and `FROM sales.orders` work. Writes, `ATTACH`, `COPY`, `INSTALL` and reading files outside the lake are refused.
 - **History and time travel**: the **History** tab lists each commit (operation, who, when, rows added and removed). Open any version's data, a query for it, or a comparison with the version before. In a query, `delta_scan('<table path>', version => 3)` reads an earlier version.
@@ -405,7 +405,13 @@ demo/         the sample "shop" schema for the demo MySQL, the sample project's 
 docs/         the design system and the screenshots in this README
 ```
 
-The server runs TypeScript directly with Node's type stripping, so there is no build step for it. The design tokens and component rules are in [docs/design-system.md](docs/design-system.md).
+The server runs TypeScript directly with Node's type stripping, so there is no build step for it. Each connection type is one file in `apps/server/src/connections`: its name, icon, form, ways to sign in, and the check on what a client sends. The server and the web UI both read it. To add a type:
+
+1. Add its kind to `ConnectionKind` in `types.ts`, its definition to `connections/`, and list it in `connections/index.ts`. The type picker, the form, the store, the API and the icons follow. If it has settings of its own, the type checker asks for their MCP schema in `connections/mcp-settings.ts`.
+2. For a SQL database, write a service that implements `ReadEngine` and register it in `engines.ts`. An SQL dialect DBober doesn't know yet also needs its rules in `sql.ts` and `sql-guard.ts`.
+3. Describe it to the assistant in `agent.ts`, and add tests.
+
+The design tokens and component rules are in [docs/design-system.md](docs/design-system.md).
 
 ## License
 

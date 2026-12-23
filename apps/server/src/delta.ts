@@ -162,10 +162,6 @@ export class DeltaService {
     return conn;
   }
 
-  isDelta(id: string): boolean {
-    return this.store.getConnection(id)?.kind === "delta";
-  }
-
   // Lakes -------------------------------------------------------------------------
 
   private async lake(id: string): Promise<Lake> {

@@ -1,4 +1,6 @@
 import mysql, { type SqlValue, type FieldPacket, type Pool, type PoolConnection, type PoolOptions } from "mysql2/promise";
+import { typeOf } from "./connections/index.ts";
+import { DbError } from "./errors.ts";
 import { log } from "./log.ts";
 import { isReadOnly, qualified, quoteId, returnsRows, splitStatements, withRowLimit } from "./sql.ts";
 import type { Store } from "./store.ts";
@@ -25,20 +27,7 @@ import type {
 
 type Row = Record<string, unknown>;
 
-export class DbError extends Error {
-  readonly code?: string;
-  readonly sqlState?: string;
-  readonly status: number;
-  /** With code "protected": what the query may not use. */
-  readonly protectedTargets?: string[];
-  constructor(message: string, options: { code?: string; sqlState?: string; status?: number; protectedTargets?: string[]; /** The error this one explains, for the log. */ cause?: unknown } = {}) {
-    super(message, options.cause === undefined ? undefined : { cause: options.cause });
-    this.code = options.code;
-    this.sqlState = options.sqlState;
-    this.status = options.status ?? 400;
-    this.protectedTargets = options.protectedTargets;
-  }
-}
+export { DbError };
 
 export interface QueryOptions {
   database?: string | null;
@@ -75,7 +64,7 @@ export class MySqlService {
   /** In a container, a refused "localhost" gets a hint about host.docker.internal. */
   inDocker = false;
   private readonly running = new Map<string, { connectionId: string; threadId: number; agent: boolean }>();
-  private readonly store: Store;
+  protected readonly store: Store;
 
   constructor(store: Store) {
     this.store = store;
@@ -124,7 +113,7 @@ export class MySqlService {
     let pool = this.pools.get(key);
     if (!pool) {
       const conn = this.connection(id);
-      if (conn.kind !== "mysql") throw new DbError(`"${conn.name}" is ${conn.kind === "delta" ? "a Delta Lake" : conn.kind === "fabric" ? "a Fabric SQL" : "an Azure Storage"} connection, not MySQL.`, { code: "wrong_kind" });
+      if (conn.kind !== "mysql") throw new DbError(`"${conn.name}" is ${typeOf(conn.kind).article} connection, not MySQL.`, { code: "wrong_kind" });
       pool = mysql.createPool(signIn ? this.options({ ...conn, user: signIn.user }, signIn.password) : this.options(conn, this.store.getPassword(id)));
       this.pools.set(key, pool);
     }

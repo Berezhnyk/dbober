@@ -5,6 +5,8 @@ import { createDbTools } from "./agent.ts";
 import { createInsightsTools, REPORT_SPEC_GUIDE } from "./agent-insights.ts";
 import { blockedReason, projectBlockedReason } from "./assistant-access.ts";
 import type { AzureStorageService } from "./azure.ts";
+import { CONNECTION_KINDS, parseConnection, SETTINGS_KEYS, typeOf } from "./connections/index.ts";
+import { CONNECTION_SETTINGS } from "./connections/mcp-settings.ts";
 import type { SqlEngines } from "./engines.ts";
 import { formatItem, KNOWLEDGE_KINDS, type KnowledgeService } from "./knowledge.ts";
 import { noteText } from "./guarded.ts";
@@ -12,7 +14,6 @@ import { log } from "./log.ts";
 import { DbError, toDbError } from "./mysql.ts";
 import { fillQueryParams, type ProjectService } from "./projects.ts";
 import { ReportSpecError } from "./reports.ts";
-import { parseConnection } from "./routes.ts";
 import type { Store } from "./store.ts";
 import type { Connection, DraftTable, Project, WidgetData } from "./types.ts";
 
@@ -232,53 +233,7 @@ export function createMcpTools(deps: McpToolDeps): McpTool[] {
         { description: "MySQL: TLS." },
       ),
     ),
-    azure: Type.Optional(
-      Type.Object(
-        {
-          auth: Type.Optional(StringEnum(["connectionString", "accountKey", "sas", "entra"])),
-          accountName: Type.Optional(Type.String()),
-          endpointSuffix: Type.Optional(Type.String()),
-          entraMethod: Type.Optional(StringEnum(["default", "clientSecret", "managedIdentity"])),
-          tenantId: Type.Optional(Type.String()),
-          clientId: Type.Optional(Type.String()),
-        },
-        { description: "Azure Storage connections." },
-      ),
-    ),
-    delta: Type.Optional(
-      Type.Object(
-        {
-          storage: Type.Optional(StringEnum(["local", "s3", "azure", "gcs"])),
-          location: Type.Optional(Type.String({ description: "Folder on DBober's machine, s3://bucket/path, gs://bucket/path, az://container/path or abfss://container@account.dfs.core.windows.net/path." })),
-          auth: Type.Optional(
-            Type.String({ description: "local: none. s3: keys or anonymous. azure: connectionString, accountKey, servicePrincipal, credentialChain or anonymous. gcs: hmac." }),
-          ),
-          discover: Type.Optional(Type.Boolean({ description: "Find tables under the location. Default true." })),
-          depth: Type.Optional(Type.Integer({ description: "Folder levels searched, 0 to 3." })),
-          tables: Type.Optional(Type.Array(Type.Object({ name: Type.String(), path: Type.String(), schema: Type.Optional(Type.String()) }))),
-          region: Type.Optional(Type.String()),
-          endpoint: Type.Optional(Type.String()),
-          urlStyle: Type.Optional(StringEnum(["vhost", "path"])),
-          useSsl: Type.Optional(Type.Boolean()),
-          keyId: Type.Optional(Type.String()),
-          accountName: Type.Optional(Type.String()),
-          tenantId: Type.Optional(Type.String()),
-          clientId: Type.Optional(Type.String()),
-        },
-        { description: "Delta Lake connections." },
-      ),
-    ),
-    fabric: Type.Optional(
-      Type.Object(
-        {
-          database: Type.Optional(Type.String({ description: "The lakehouse or warehouse name." })),
-          auth: Type.Optional(StringEnum(["credentialChain", "servicePrincipal"])),
-          tenantId: Type.Optional(Type.String()),
-          clientId: Type.Optional(Type.String()),
-        },
-        { description: "Fabric SQL connections. credentialChain (the default) uses the Azure sign-in on DBober's machine; servicePrincipal needs tenantId, clientId and the client secret as password." },
-      ),
-    ),
+    ...CONNECTION_SETTINGS,
     color: Type.Optional(StringEnum(["none", "green", "blue", "violet", "amber", "red"])),
     tags: Type.Optional(Type.Array(Type.String(), { description: "The sidebar groups connections by these. Replaces the current tags." })),
     read_only: Type.Optional(Type.Boolean({ description: "Refuse every write on this connection. Delta Lake and Fabric always are." })),
@@ -301,7 +256,7 @@ export function createMcpTools(deps: McpToolDeps): McpTool[] {
     "Add a connection",
     "manage",
     `Save a new connection. MySQL needs host and user, Azure Storage needs azure, Delta Lake needs delta, Fabric needs host and fabric. ${secretNote} Connections coloured red (production) start with assistant access off, so only the person can use them until they turn it on. So does every new connection once the person keeps some data from agents.`,
-    Type.Object({ kind: StringEnum(["mysql", "azure-storage", "delta", "fabric"]), name: Type.String(), ...settings }),
+    Type.Object({ kind: StringEnum(CONNECTION_KINDS), name: Type.String(), ...settings }),
     ({ read_only, ...input }) => {
       // A second connection to the same server would have none of the first one's rules.
       const keeps = store.keepsDataFromAgents();
@@ -316,21 +271,21 @@ export function createMcpTools(deps: McpToolDeps): McpTool[] {
     "manage",
     `Change a saved connection; settings you leave out stay as they are. To change where or how it connects (host, port, user, TLS, account, location), send the password or key again: a saved one is never sent to a new place. ${secretNote} You can turn read_only on, but only the person can turn it off, or change assistant access.`,
     Type.Object({ ...connectionArg, name: Type.Optional(Type.String()), ...settings }),
-    async ({ connection_id, read_only, azure: azurePatch, delta: deltaPatch, fabric: fabricPatch, ssl: sslPatch, ...patch }) => {
+    async ({ connection_id, read_only, ssl: sslPatch, ...patch }) => {
       const current = usable(connection_id);
-      if (read_only === false && current.readOnly && current.kind !== "delta" && current.kind !== "fabric")
+      if (read_only === false && current.readOnly && !typeOf(current.kind).readOnly)
         throw new DbError(`"${current.name}" is read-only in DBober, and only the person can turn that off, in the connection dialog.`, { status: 403 });
-      if (azurePatch && current.kind !== "azure-storage") throw new DbError("azure settings only fit an Azure Storage connection.");
-      if (deltaPatch && current.kind !== "delta") throw new DbError("delta settings only fit a Delta Lake connection.");
-      if (fabricPatch && current.kind !== "fabric") throw new DbError("fabric settings only fit a Fabric SQL connection.");
+      const own = typeOf(current.kind).settings;
+      for (const kind of CONNECTION_KINDS) {
+        const { settings: key, article } = typeOf(kind);
+        if (key && key !== own && patch[key]) throw new DbError(`${key} settings only fit ${article} connection.`);
+      }
       const before = parseConnection(current);
       const next = parseConnection({
         ...current,
         ...patch,
         ssl: { ...current.ssl, ...sslPatch },
-        ...(current.azure ? { azure: { ...current.azure, ...azurePatch } } : {}),
-        ...(current.delta ? { delta: { ...current.delta, ...deltaPatch } } : {}),
-        ...(current.fabric ? { fabric: { ...current.fabric, ...fabricPatch } } : {}),
+        ...(own ? { [own]: { ...current[own], ...patch[own] } } : {}),
         readOnly: read_only ?? current.readOnly,
         assistant: current.assistant,
       });
@@ -733,7 +688,7 @@ function rename(text: string) {
 
 /** Where and how a connection signs in: everything its saved secret would be sent with. */
 function target(c: ReturnType<typeof parseConnection>) {
-  return JSON.stringify([c.kind, c.host, c.port, c.user, c.ssl, c.azure ?? null, c.delta ?? null, c.fabric ?? null]);
+  return JSON.stringify([c.kind, c.host, c.port, c.user, c.ssl, ...SETTINGS_KEYS.map((k) => c[k] ?? null)]);
 }
 
 function confirmName(actual: string, given: string) {

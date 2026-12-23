@@ -26,7 +26,7 @@ import { ProjectService } from "../src/projects.ts";
 import { maskValue, parseChange, Protection, safeEntity } from "../src/protection.ts";
 import { ProtectionAdmin } from "../src/protection-admin.ts";
 import { blockedReports } from "../src/protection-impact.ts";
-import { parseConnection } from "../src/routes.ts";
+import { parseConnection } from "../src/connections/index.ts";
 import { sensitiveByName } from "../src/sensitive-names.ts";
 import { checkDuckTree, guardRead, guardWrite, GuardRefusal, type GuardContext, type ProtectedTable } from "../src/sql-guard.ts";
 import type { SqlDialect } from "../src/sql.ts";

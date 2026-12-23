@@ -12,7 +12,7 @@ import { after, before, describe, test } from "node:test";
 import { SecretBox } from "../src/crypto.ts";
 import { DeltaService, DUCKDB_VERSION, duckPlatform, secretStatement } from "../src/delta.ts";
 import { SqlEngines } from "../src/engines.ts";
-import { parseConnection } from "../src/routes.ts";
+import { parseConnection } from "../src/connections/index.ts";
 import { Store } from "../src/store.ts";
 
 const here = fileURLToPath(new URL(".", import.meta.url));

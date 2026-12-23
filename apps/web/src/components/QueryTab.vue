@@ -4,6 +4,7 @@ import { computed, onMounted, ref, shallowRef, watch } from "vue";
 import { ApiError, api, type HistoryEntry, type ResultSet, type SavedQuery } from "../lib/api.ts";
 import { defaultSchema } from "../lib/dialect.ts";
 import { toCsv, toJson } from "../lib/export.ts";
+import { typeOf } from "../lib/connections.ts";
 import { askAi, connectionById, errorText, loadDatabases, loadSchema, refreshSchema, saveFile, schemaVersion, state, toast, type Tab } from "../lib/state.ts";
 import DataGrid from "./DataGrid.vue";
 import Icon from "./Icon.vue";
@@ -143,7 +144,7 @@ function exportResult(kind: "csv" | "json") {
 
 function fixWithAi() {
   if (!error.value) return;
-  askAi(`This query failed on ${connection.value?.name ?? "the connection"}${props.tab.database ? `, database ${props.tab.database}` : ""}:\n\n\`\`\`sql\n${error.value.sql}\n\`\`\`\n\n${connection.value?.kind === "delta" ? "DuckDB (Delta Lake)" : "MySQL"} said: ${error.value.message}\n\nWhy, and what is the corrected query?`);
+  askAi(`This query failed on ${connection.value?.name ?? "the connection"}${props.tab.database ? `, database ${props.tab.database}` : ""}:\n\n\`\`\`sql\n${error.value.sql}\n\`\`\`\n\n${connection.value?.kind === "delta" ? "DuckDB (Delta Lake)" : typeOf(connection.value?.kind).label} said: ${error.value.message}\n\nWhy, and what is the corrected query?`);
 }
 
 function explainWithAi() {

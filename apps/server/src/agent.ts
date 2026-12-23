@@ -16,6 +16,7 @@ import { createAzureTools } from "./agent-azure.ts";
 import { connectionAccessHook } from "./assistant-access.ts";
 import type { PasswordAuth } from "./auth.ts";
 import type { AzureStorageService } from "./azure.ts";
+import { CONNECTION_KINDS, typeOf } from "./connections/index.ts";
 import type { SqlEngines } from "./engines.ts";
 import { agentQueries, STOPPED_TEXT } from "./agent-queries.ts";
 import { log } from "./log.ts";
@@ -108,7 +109,7 @@ export function createDbTools({ store, agentMaxRows, queryTimeoutMs, ...services
   const listConnections = defineTool({
     name: "list_connections",
     label: "List connections",
-    description: "List the saved connections: id, type (mysql, delta, fabric or azure-storage), name, host, lake location or storage account, default database and whether the connection is read-only. Passwords and keys are never included.",
+    description: `List the saved connections: id, type (${CONNECTION_KINDS.join(", ")}), name, host, lake location or storage account, default database and whether the connection is read-only. Passwords and keys are never included.`,
     readOnly: true,
     parameters: Type.Object({}),
     execute: () => {
@@ -119,7 +120,7 @@ export function createDbTools({ store, agentMaxRows, queryTimeoutMs, ...services
         id: c.id,
         type: c.kind,
         name: c.name,
-        host: c.kind === "azure-storage" ? (c.azure?.accountName ?? "from connection string") : c.kind === "delta" ? (c.delta?.location ?? "") : `${c.host}:${c.port}`,
+        host: c.kind === "fabric" ? `${c.host}:${c.port}` : typeOf(c.kind).address(c),
         user: c.kind === "mysql" ? c.user : "",
         database: c.database ?? c.fabric?.database ?? "",
         read_only: c.readOnly ? "yes" : "no",

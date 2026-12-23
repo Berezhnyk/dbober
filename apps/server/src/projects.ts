@@ -2,6 +2,7 @@ import { aggregate, describeAzureQuery, fillODataParams, neededProperties } from
 import type { AzureStorageService } from "./azure.ts";
 import { editParts } from "./model-parts.ts";
 import { GuardedAzure, GuardedSql } from "./guarded.ts";
+import { typeOf } from "./connections/index.ts";
 import { DbError, type MySqlService } from "./mysql.ts";
 import { fillParams, normalizeSpec, type SpecConnection, type SqlDialect } from "./reports.ts";
 import { draftConcepts, enumValues } from "./ontology.ts";
@@ -78,7 +79,7 @@ export class ProjectService {
         if (!alias) alias = "db";
         if (aliases.has(alias)) throw new DbError(`The alias "${alias}" is used twice. Each connection in a project needs its own alias.`, { status: 400 });
         aliases.add(alias);
-        const database = typeof raw.database === "string" && raw.database.trim() ? raw.database.trim() : conn.kind === "delta" ? "main" : conn.kind === "fabric" ? "dbo" : null;
+        const database = typeof raw.database === "string" && raw.database.trim() ? raw.database.trim() : typeOf(conn.kind).defaultSchema;
         connections.push({ connectionId, alias, database });
       }
     }
@@ -112,7 +113,7 @@ export class ProjectService {
     const pc = this.resolve(project, q.connection);
     const kind = this.kindOf(pc);
     if (kind === "azure-storage") return this.azureQuery(pc, q, options.maxRows ?? this.maxRows, options.signal);
-    if (!q.sql) throw new DbError(`"${pc.alias}" is a ${{ mysql: "MySQL", delta: "Delta Lake", fabric: "Fabric SQL" }[kind]} connection: send sql.`, { status: 400 });
+    if (!q.sql) throw new DbError(`"${pc.alias}" is ${typeOf(kind).article} connection: send sql.`, { status: 400 });
     if (splitStatements(q.sql, dialectOf(kind)).length !== 1) throw new DbError("Send exactly one statement.", { status: 400 });
     if (!mayRead(q.sql, dialectOf(kind))) throw new DbError("Only read-only statements (SELECT, WITH, SHOW) can run here.", { status: 403, code: "read_only" });
     const result = await this.db.run(pc.connectionId, q.sql, {
@@ -243,7 +244,7 @@ export class ProjectService {
 
   /** The databases a draft describes on a connection: a Delta Lake's schemas are its top folders, a Fabric lakehouse has its own. */
   private async draftDatabases(pc: ProjectConnection): Promise<string[]> {
-    if (this.kindOf(pc) === "delta" || this.kindOf(pc) === "fabric") return this.db.databases(pc.connectionId);
+    if (typeOf(this.kindOf(pc)).defaultSchema) return this.db.databases(pc.connectionId);
     return pc.database ? [pc.database] : [];
   }
 

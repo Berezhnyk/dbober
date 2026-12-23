@@ -1,9 +1,10 @@
 import { dialectOf } from "../../../server/src/sql.ts";
+import { typeOf } from "../../../server/src/connections/index.ts";
 import type { ConnectionKind } from "./api.ts";
 
 /** The schema that a table name without one is looked up in, on engines where a "database" is a schema. */
 export function defaultSchema(kind: ConnectionKind | undefined): string | null {
-  return kind === "delta" ? "main" : kind === "fabric" ? "dbo" : null;
+  return typeOf(kind).defaultSchema;
 }
 
 /** A table as it is written in a query on this kind of connection. MySQL queries run in the table's database. */

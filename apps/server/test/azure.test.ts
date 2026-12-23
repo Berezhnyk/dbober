@@ -17,7 +17,7 @@ import { AzureStorageService, azuriteConnectionString, decode, toSdkEntity } fro
 import { SecretBox } from "../src/crypto.ts";
 import { DeltaService } from "../src/delta.ts";
 import { SqlEngines } from "../src/engines.ts";
-import { parseConnection } from "../src/routes.ts";
+import { parseConnection } from "../src/connections/index.ts";
 import { Store } from "../src/store.ts";
 
 test("parses Azure Storage connections and keeps their secret out of the saved options", () => {

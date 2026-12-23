@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { SecretBox } from "../src/crypto.ts";
 import { DbError } from "../src/mysql.ts";
-import { createApi, parseConnection, type ApiDeps } from "../src/routes.ts";
+import { parseConnection } from "../src/connections/index.ts";
+import { createApi, type ApiDeps } from "../src/routes.ts";
 import { Store } from "../src/store.ts";
 
 const newStore = () => new Store(mkdtempSync(join(tmpdir(), "dbober-")), SecretBox.fromSecret("k"));

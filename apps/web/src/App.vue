@@ -22,6 +22,7 @@ import ProjectList from "./components/ProjectList.vue";
 import SchemaTree from "./components/SchemaTree.vue";
 import TableTab from "./components/TableTab.vue";
 import { api, setUnauthorizedHandler } from "./lib/api.ts";
+import { typeOf } from "./lib/connections.ts";
 import type { IconName } from "./lib/icons.ts";
 import {
   activeTab,
@@ -220,14 +221,8 @@ onBeforeUnmount(() => {
       <div v-if="activeConnection" class="topbar__conn">
         <span class="tag-dot" />
         <strong>{{ activeConnection.name }}</strong>
-        <span v-if="activeConnection.kind === 'azure-storage'" class="faint mono">
-          <Icon name="cloud" :size="12" class="inline-icon" /> {{ activeConnection.azure?.accountName ?? "Azure Storage" }}
-        </span>
-        <span v-else-if="activeConnection.kind === 'delta'" class="faint mono topbar__lake" :title="activeConnection.delta?.location">
-          <Icon name="layers" :size="12" class="inline-icon" /> {{ activeConnection.delta?.location ?? "Delta Lake" }}
-        </span>
-        <span v-else-if="activeConnection.kind === 'fabric'" class="faint mono topbar__lake" :title="activeConnection.host">
-          <Icon name="warehouse" :size="12" class="inline-icon" /> {{ activeConnection.fabric?.database ?? "Fabric SQL" }}
+        <span v-if="activeConnection.kind !== 'mysql'" class="faint mono topbar__lake" :title="typeOf(activeConnection.kind).address(activeConnection)">
+          <Icon :name="typeOf(activeConnection.kind).icon" :size="12" class="inline-icon" /> {{ typeOf(activeConnection.kind).address(activeConnection) }}
         </span>
         <span v-else class="faint mono">{{ activeConnection.user }}@{{ activeConnection.host }}:{{ activeConnection.port }}</span>
         <span v-if="activeConnection.readOnly" class="badge badge--warning"><Icon name="lock" :size="11" />&nbsp;read-only</span>
@@ -315,8 +310,8 @@ onBeforeUnmount(() => {
             Open a table from the sidebar, press <kbd class="key">⌘K</kbd> to jump to one, or ask the assistant about your data.
           </p>
           <p v-else>
-            Add a MySQL server to browse tables, run queries and see how they relate, or an Azure Storage account to work with its tables, blobs and
-            queues. Passwords and keys are stored encrypted {{ state.info?.desktop ? "on this computer" : "on the server" }}.
+            Add a database, a warehouse or a lake to browse tables, run queries and see how they relate, or a storage account to work with its tables,
+            blobs and queues. Passwords and keys are stored encrypted {{ state.info?.desktop ? "on this computer" : "on the server" }}.
           </p>
           <div class="welcome__actions">
             <button v-if="state.connections.some((c) => c.kind !== 'azure-storage')" class="btn btn--primary" type="button" @click="newQuery">
