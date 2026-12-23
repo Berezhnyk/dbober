@@ -158,15 +158,16 @@ async function copyGrants() {
 
 function saveSignIn() {
   void act(async () => {
-    loaded.value = await api.protection.setSignIn(props.connectionId, user.value.trim() || DEFAULT_USER, password.value || undefined);
+    const saved = await api.protection.setSignIn(props.connectionId, user.value.trim() || DEFAULT_USER, password.value || undefined);
     password.value = "";
-    await proof();
+    user.value = saved.signIn?.user ?? "";
+    try {
+      test.value = await api.protection.testSignIn(props.connectionId);
+    } catch (e) {
+      test.value = { ok: false, readable: [], missing: [], message: errorText(e) };
+    }
+    await rulesChanged(props.connectionId, await api.protection.get(props.connectionId));
   });
-}
-
-async function proof() {
-  test.value = await api.protection.testSignIn(props.connectionId);
-  await rulesChanged(props.connectionId, await api.protection.get(props.connectionId));
 }
 
 function removeSignIn() {
@@ -384,6 +385,7 @@ const level = (l: ProtectionLevel) => levelLabel(l);
 }
 .steps {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-3);
   margin: var(--space-2) 0;
   padding-left: var(--space-4);

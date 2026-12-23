@@ -170,7 +170,7 @@ export class MySqlService {
     try {
       c = await this.pool(id, agent).getConnection();
     } catch (error) {
-      if (agent && this.store.getAgentSignIn(id)) throw new DbError(`The sign-in for agents and reports did not work: ${toDbError(error).message}. The person can fix it in Protected data.`, { code: toDbError(error).code, cause: error });
+      if (agent && this.store.getAgentSignIn(id)) throw new DbError(`The sign-in for agents and reports did not work: ${toDbError(error).message.replace(/\.+$/, "")}. The person can fix it in Protected data.`, { code: toDbError(error).code, cause: error });
       const e = this.withHostHint(toDbError(error), this.store.getConnection(id)?.host);
       throw missingPasswordHint(e, this.store.getConnection(id)?.hasPassword);
     }

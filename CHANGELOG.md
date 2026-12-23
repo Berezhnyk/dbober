@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Protected data.** Keep sensitive fields away from the assistants, MCP clients and reports while you still see everything yourself. Right-click a column, table, container or queue and choose **Protect from agents**, or open **Protected data** in a connection's menu. A field can be hidden, partly masked (`a***@example.com`), cut to the year, or replaced by a code that can still be counted and joined. Works on MySQL, Fabric, Delta Lake and Azure Storage. See the README's Protected data section.
+- **Clear blocked widgets.** A report widget that uses a hidden field says which field and why, with buttons to edit the widget or see the rule. The report shows how many widgets are blocked, report lists mark it, and so does the PDF. Before you save a rule, DBober lists the reports it affects and offers to delete chats that worked with the data.
+- **Suggested rules.** Ask the assistant what should be protected and approve its list, or let DBober find fields whose names look sensitive. MCP clients can suggest rules too, which wait until you accept them. Neither can loosen a rule.
+- **MySQL can enforce it as well** (optional): DBober writes the `GRANT` statements for a second MySQL user that agents and reports read with, and tests that MySQL refuses every hidden field.
+
+### Changed
+
+- When any connection is kept from agents, or has protected data, connections that an MCP client creates start with assistant access off, so they can't be used to get around it.
+
 ## 0.4.10
 
 ### Added

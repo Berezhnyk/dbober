@@ -49,9 +49,12 @@ export class Protection {
 
   /** What a person decided: applies at once. */
   change(connectionId: string, changes: ProtectionChange[], reason = "") {
+    const suggested = this.store.listProtection(connectionId).filter((r) => r.status === "suggested");
     this.write(() => {
       for (const c of changes) {
-        if (c.level) this.store.addProtection(connectionId, c, { level: c.level, status: "active", author: "person", reason });
+        // An accepted suggestion keeps its reason.
+        const why = reason || (suggested.find((r) => r.scope === c.scope && r.database === c.database && r.item === c.item && r.field === c.field)?.reason ?? "");
+        if (c.level) this.store.addProtection(connectionId, c, { level: c.level, status: "active", author: "person", reason: why });
         else this.store.removeProtection(connectionId, c, "active");
       }
     });

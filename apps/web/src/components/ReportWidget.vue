@@ -341,6 +341,10 @@ const isTable = computed(() => props.widget.type === "table" || (props.widget.ty
 .widget__error {
   font-size: var(--text-sm);
 }
+.widget__protected :deep(svg) {
+  display: inline;
+  vertical-align: -1px;
+}
 .widget__blocked {
   display: grid;
   flex: 1;
@@ -368,6 +372,7 @@ const isTable = computed(() => props.widget.type === "table" || (props.widget.ty
   gap: var(--space-2);
 }
 .rtable__mask {
+  display: inline;
   margin-left: 4px;
   color: var(--color-text-faint);
   vertical-align: -2px;

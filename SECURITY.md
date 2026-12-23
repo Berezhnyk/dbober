@@ -22,6 +22,7 @@ DBober is a single-user tool that holds credentials to your databases and storag
 | Stolen data volume or backup | Saved passwords and keys are AES-256-GCM encrypted. Backups include them only sealed with a passphrase (scrypt + AES-256-GCM). Set `DBOBER_SECRET` to keep the key outside the volume. |
 | Script injection through data or AI answers | Vue escapes text; Markdown is rendered by an escaping renderer; a strict Content-Security-Policy allows only DBober's own scripts and no remote images or connections. |
 | The assistant changes or leaks data | Every write needs your approval on the exact SQL. Read-only connections refuse writes and run in a `READ ONLY` session. Connections with assistant access off can't be read by the assistant at all. |
+| Agents or reports read sensitive fields | Protected data rules hide or mask them on the server, for every query of the assistants, MCP clients and reports. Queries DBober can't follow for certain are refused. Only the web app can loosen a rule. On MySQL a second user without rights to the fields can enforce it in the database too. |
 
 ## Running it safely
 

@@ -43,7 +43,7 @@ const summary = computed(() => (impact.value ? impactSummary(impact.value) : nul
 const reports = computed(() => impact.value?.reports ?? []);
 const queries = computed(() => impact.value?.queries ?? []);
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
-const title = computed(() => (single.value ? `Protect ${targetText(single.value)}` : `Protect ${items.value.length} fields`));
+const title = computed(() => (single.value ? `Protect ${targetText(single.value)}` : `Protect ${items.value.length} ${items.value.every((c) => c.scope === "field") ? "fields" : "items"}`));
 
 async function save(remove = false) {
   saving.value = true;
@@ -111,7 +111,7 @@ function setLevel(i: number, level: string) {
             <li v-for="r in reports" :key="r.id">
               <strong>{{ r.title }}</strong> <span class="faint">{{ r.project }}</span>
               <ul>
-                <li v-for="w in r.widgets" :key="w.id">{{ w.title }} <span class="faint">· {{ w.effect === "blocked" ? "blocked" : "still loads" }}</span></li>
+                <li v-for="w in r.widgets" :key="w.id">{{ w.title }} <span class="faint">· {{ w.effect === "blocked" ? "blocked" : "loads without the real values" }}</span></li>
               </ul>
             </li>
           </ul>
@@ -196,6 +196,10 @@ function setLevel(i: number, level: string) {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.many .select {
+  flex: none;
+  width: 140px;
 }
 .impact {
   margin-top: var(--space-4);
