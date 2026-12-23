@@ -7,6 +7,7 @@ import { computed, ref, watch } from "vue";
 import { api, type ConversationMeta, type Project, type ReportQuery } from "../lib/api.ts";
 import { insightsStore } from "../lib/insights.ts";
 import { isDark, loadProjects, openProjectTab, openReportTab, state, type Tab } from "../lib/state.ts";
+import { openProtection, refreshAfterRun } from "../lib/protection.ts";
 import Icon from "./Icon.vue";
 
 /** Conversations about a project's data, with the insights assistant. Each project keeps its own list. */
@@ -55,9 +56,12 @@ const context = computed(() =>
   ].join("\n"),
 );
 
+refreshAfterRun(store);
+
 function onAction(action: UiAction) {
-  const p = (action.payload ?? {}) as { reportId?: string; projectId?: string; version?: number; itemId?: string; query?: ReportQuery };
-  if (action.event === "open-report" && p.reportId) {
+  const p = (action.payload ?? {}) as { reportId?: string; projectId?: string; version?: number; connectionId?: string; itemId?: string; query?: ReportQuery };
+  if (action.event === "open-protection" && p.connectionId) openProtection(p.connectionId);
+  else if (action.event === "open-report" && p.reportId) {
     void loadProjects();
     void api.reports
       .get(p.reportId)

@@ -2,6 +2,7 @@
 import { computed, ref, shallowRef, watch } from "vue";
 import { api, type ColumnDraft, type ColumnInfo, type StructureChange, type TableDetails } from "../lib/api.ts";
 import { closeTab, connectionById, errorText, openTableTab, refreshSchema, toast, type Tab } from "../lib/state.ts";
+import { levelHint, levelLabel, levelOf, protectField, target } from "../lib/protection.ts";
 import ColumnDialog from "./ColumnDialog.vue";
 import Icon from "./Icon.vue";
 import Modal from "./Modal.vue";
@@ -50,6 +51,8 @@ function onColumn(draft: ColumnDraft, after: string | null | undefined) {
   else void review("Add column", { kind: "addColumn", table, column: draft, after });
 }
 
+const columnTarget = (c: ColumnInfo) => target("field", props.tab.database ?? "", props.tab.table!, c.name);
+const columnLevel = (c: ColumnInfo) => levelOf(props.tab.connectionId, columnTarget(c));
 function dropColumn(c: ColumnInfo) {
   void review(`Drop column ${c.name}`, { kind: "dropColumn", table: props.tab.table!, column: c.name }, true);
 }
@@ -191,6 +194,7 @@ const ACTIONS = ["RESTRICT", "CASCADE", "SET NULL", "NO ACTION"];
               <td class="name">
                 <Icon v-if="c.key === 'PRI'" name="key" :size="12" class="pk" label="Primary key" />
                 <span>{{ c.name }}</span>
+                <span v-if="columnLevel(c)" class="badge badge--accent protected" :title="levelHint(columnLevel(c)!)"><Icon name="shield" :size="11" />&nbsp;{{ levelLabel(columnLevel(c)!) }}</span>
               </td>
               <td class="mono">{{ c.type }}</td>
               <td>{{ c.nullable ? "yes" : "" }}</td>
@@ -198,6 +202,7 @@ const ACTIONS = ["RESTRICT", "CASCADE", "SET NULL", "NO ACTION"];
               <td class="faint">{{ c.extra }}</td>
               <td class="muted">{{ c.comment }}</td>
               <td class="actions">
+                <button class="btn btn--ghost btn--icon btn--sm" type="button" :title="columnLevel(c) ? 'Change protection' : 'Protect from agents and reports'" :aria-label="`Protect ${c.name} from agents and reports`" @click="protectField(tab.connectionId, columnTarget(c), c.type)"><Icon name="shield" :size="14" /></button>
                 <template v-if="!readOnly && t.type === 'table'">
                   <button class="btn btn--ghost btn--icon btn--sm" type="button" :aria-label="`Change ${c.name}`" @click="columnDialog = { column: c }"><Icon name="pencil" :size="14" /></button>
                   <button class="btn btn--ghost btn--icon btn--sm btn--danger" type="button" :aria-label="`Drop ${c.name}`" @click="dropColumn(c)"><Icon name="trash" :size="14" /></button>
@@ -441,7 +446,10 @@ section {
 .spec tr:hover td {
   background: var(--color-surface-muted);
 }
-.spec .name {
+.spec .protected {
+  margin-left: var(--space-2);
+}
+.name {
   font-weight: var(--weight-medium);
 }
 .spec .name > * {

@@ -22,6 +22,7 @@ import {
   state,
   toast,
 } from "../lib/state.ts";
+import { levelOf, openProtection, protect, protectedFields, target } from "../lib/protection.ts";
 import Icon from "./Icon.vue";
 
 const filter = ref("");
@@ -185,6 +186,7 @@ function azureItemMenu(event: MouseEvent, c: Connection, g: (typeof GROUPS)[numb
   };
   openMenu(event, [
     { label: "Open", icon: g.icon, run: () => openAzureTab(c.id, g.kind, name) },
+    { label: levelOf(c.id, target(g.kind, "", name)) ? "Change protection" : "Protect from agents", icon: "shield", run: () => protectItem(c, target(g.kind, "", name)) },
     { label: "Ask AI", icon: "sparkles", run: () => askAi(ask[g.kind]) },
     ...(c.readOnly ? [] : [{ label: `Delete ${g.noun}`, icon: "trash", danger: true, run: () => removeAzure(c, g, name) }]),
   ]);
@@ -228,6 +230,7 @@ function connectionMenu(event: MouseEvent, c: Connection) {
   openMenu(event, [
     ...(c.kind === "azure-storage" ? [] : [{ label: "New query", icon: "code", run: () => openQueryTab(c.id, c.database ?? null) }]),
     { label: "Edit connection", icon: "pencil", run: () => (state.connectionDialog = { mode: "edit", connection: c }) },
+    { label: "Protected data", icon: "shield", run: () => openProtection(c.id) },
     { label: "Duplicate connection", icon: "copy", run: () => duplicateConnection(c) },
     { label: "Refresh", icon: "refresh", run: () => refreshSchema(c.id) },
     { label: "Delete connection", icon: "trash", danger: true, run: () => removeConnection(c) },
@@ -250,8 +253,21 @@ function tableMenu(event: MouseEvent, c: Connection, db: string, t: TableSummary
     { label: "Structure", icon: "columns", run: () => openTableTab(c.id, db, t.name, "structure") },
     ...(delta ? [{ label: "History", icon: "history", run: () => openTableTab(c.id, db, t.name, "history") }] : []),
     { label: "Show DDL", icon: "code", run: () => openTableTab(c.id, db, t.name, "ddl") },
+    { label: levelOf(c.id, target("table", db, t.name)) ? "Change protection" : "Protect from agents", icon: "shield", run: () => protectItem(c, target("table", db, t.name)) },
     { label: "Query this table", icon: "play", run: () => openQueryTab(c.id, db, firstRows(c.kind, db, t.name), t.name) },
   ]);
+}
+
+/** A new rule for a table, container or queue; when something covers it already, the list of rules. */
+function protectItem(c: Connection, t: ReturnType<typeof target>) {
+  if (levelOf(c.id, t)) openProtection(c.id, [t.scope === "table" ? [t.database, t.item].filter(Boolean).join(".") : `${t.scope} ${t.item}`]);
+  else protect(c.id, t);
+}
+
+function protectionHint(c: Connection, t: ReturnType<typeof target>): string {
+  if (levelOf(c.id, t)) return "Hidden from agents and reports";
+  const n = t.scope === "table" ? protectedFields(c.id, t.database, t.item) : 0;
+  return n ? `${n} protected ${n === 1 ? "field" : "fields"}` : "";
 }
 
 async function removeConnection(c: Connection) {
@@ -325,7 +341,11 @@ function formatRows(n: number | null) {
               <Icon v-if="c.kind === 'azure-storage'" name="cloud" :size="13" class="faint" label="Azure Storage" />
               <Icon v-else-if="c.kind === 'delta'" name="layers" :size="13" class="faint" label="Delta Lake" />
               <Icon v-else-if="c.kind === 'fabric'" name="warehouse" :size="13" class="faint" label="Fabric SQL" />
+              <Icon v-if="levelOf(c.id, target('connection'))" name="shield" :size="12" class="node__shield" label="Hidden from agents and reports" />
               <Icon v-if="c.readOnly && c.kind !== 'delta' && c.kind !== 'fabric'" name="lock" :size="12" class="faint" label="Read-only" />
+            </button>
+            <button v-if="c.suggestedCount" class="node__suggested badge badge--warning" type="button" :title="`${c.suggestedCount} suggested protection ${c.suggestedCount === 1 ? 'rule' : 'rules'} to review`" @click="openProtection(c.id)">
+              <Icon name="shield" :size="11" /> {{ c.suggestedCount }}
             </button>
             <button class="node__more btn btn--ghost btn--icon btn--sm" type="button" :aria-label="`Actions for ${c.name}`" @click="connectionMenu($event, c)">
               <Icon name="more" />
@@ -366,6 +386,7 @@ function formatRows(n: number | null) {
                         <button class="node__main" type="button" :title="name" @click="openAzureTab(c.id, g.kind, name)">
                           <Icon :name="g.icon" :size="14" class="node__icon" />
                           <span class="node__name">{{ name }}</span>
+                          <Icon v-if="protectionHint(c, target(g.kind, '', name))" name="shield" :size="12" class="node__shield" :label="protectionHint(c, target(g.kind, '', name))" />
                         </button>
                         <button class="node__more btn btn--ghost btn--icon btn--sm" type="button" :aria-label="`Actions for ${name}`" @click="azureItemMenu($event, c, g, name)">
                           <Icon name="more" />
@@ -409,6 +430,7 @@ function formatRows(n: number | null) {
                         <button class="node__main" type="button" :title="t.comment || t.name" @click="openTableTab(c.id, db, t.name)">
                           <Icon :name="t.type === 'view' ? 'view' : 'table'" :size="14" class="node__icon" />
                           <span class="node__name">{{ t.name }}</span>
+                          <Icon v-if="protectionHint(c, target('table', db, t.name))" name="shield" :size="12" class="node__shield" :label="protectionHint(c, target('table', db, t.name))" />
                           <span v-if="defaultSchema(c.kind)" class="node__meta" />
                           <span v-else class="node__meta num" :title="t.rows ? `About ${t.rows.toLocaleString()} rows (MySQL's estimate)` : undefined">{{ formatRows(t.rows) }}</span>
                         </button>
@@ -564,6 +586,15 @@ function formatRows(n: number | null) {
 }
 .node--deep .node__main {
   padding-left: 46px;
+}
+.node__shield {
+  flex: none;
+  color: var(--color-accent);
+}
+.node__suggested {
+  gap: 3px;
+  border: 0;
+  cursor: pointer;
 }
 .node__chevron {
   color: var(--color-text-faint);

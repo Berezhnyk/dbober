@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { api, type KnowledgeItem, type ReportSpec, type ReportWidget, type WidgetData } from "../lib/api.ts";
+import { api, ApiError, type KnowledgeItem, type ReportSpec, type ReportWidget, type WidgetData } from "../lib/api.ts";
 import { fillTemplate, formatValue, renderMarkdown, rowObjects } from "../lib/format.ts";
+import { levelHint, noteFor, shortTarget } from "../lib/protection.ts";
 import { errorText } from "../lib/state.ts";
 import Icon from "./Icon.vue";
 import ReportChart from "./ReportChart.vue";
@@ -19,21 +20,39 @@ const props = defineProps<{
   editing?: boolean;
   first?: boolean;
   last?: boolean;
+  /** Offers to edit a blocked widget and to open the rule that blocks it. */
+  canFix?: boolean;
 }>();
-const emit = defineEmits<{ edit: []; remove: []; move: [delta: number] }>();
+const emit = defineEmits<{
+  edit: [];
+  remove: [];
+  move: [delta: number];
+  /** What this widget may not use, or null once it loads. */
+  blocked: [targets: string[] | null];
+  rule: [targets: string[]];
+}>();
 
 const data = ref<WidgetData | null>(null);
 const error = ref<string | null>(null);
+/** Set when a rule keeps this widget from loading: what it uses that is protected. */
+const blocked = ref<{ targets: string[]; reason: string } | null>(null);
 const loading = ref(false);
 const showTable = ref(false);
 const showSql = ref(false);
 const page = ref(0);
 let seq = 0;
 
+function setBlocked(value: typeof blocked.value) {
+  if (!value && !blocked.value) return;
+  blocked.value = value;
+  emit("blocked", value && value.targets);
+}
+
 async function load() {
   if (!props.widget.query) {
     data.value = null;
     error.value = null;
+    setBlocked(null);
     return;
   }
   const mine = ++seq;
@@ -41,9 +60,15 @@ async function load() {
   error.value = null;
   try {
     const result = await api.reports.data(props.reportId, props.widget.id, props.params, props.draft);
-    if (mine === seq) data.value = result;
+    if (mine !== seq) return;
+    data.value = result;
+    setBlocked(null);
   } catch (e) {
-    if (mine === seq) error.value = errorText(e);
+    if (mine !== seq) return;
+    const refused = e instanceof ApiError && e.code === "protected";
+    setBlocked(refused ? { targets: e.protectedTargets ?? [], reason: e.message } : null);
+    if (!refused) error.value = errorText(e);
+    else data.value = null;
   } finally {
     if (mine === seq) loading.value = false;
   }
@@ -101,6 +126,8 @@ const notes = computed(() =>
     .sort((a, b) => Number(b.kind === "caveat") - Number(a.kind === "caveat")),
 );
 
+const protectionNote = computed(() => noteFor(data.value?.protection));
+
 const isTable = computed(() => props.widget.type === "table" || (props.widget.type === "chart" && showTable.value));
 </script>
 
@@ -147,6 +174,22 @@ const isTable = computed(() => props.widget.type === "table" || (props.widget.ty
       <span>{{ error }}</span>
     </div>
 
+    <div v-else-if="blocked" class="widget__blocked" role="note">
+      <Icon name="lock" :size="20" />
+      <p>
+        <template v-if="blocked.targets.length">
+          This widget uses
+          <template v-for="(t, n) in blocked.targets" :key="t">{{ n ? (n === blocked.targets.length - 1 ? " and " : ", ") : "" }}<code :title="t">{{ shortTarget(t) }}</code></template
+          >, which {{ blocked.targets.length > 1 ? "are" : "is" }} protected from reports.
+        </template>
+        <template v-else>{{ blocked.reason }}</template>
+      </p>
+      <div v-if="canFix" class="widget__fix no-print">
+        <button class="btn btn--sm" type="button" @click="emit('edit')"><Icon name="pencil" :size="13" /> Edit widget</button>
+        <button class="btn btn--sm" type="button" @click="emit('rule', blocked.targets)"><Icon name="shield" :size="13" /> See the rule</button>
+      </div>
+    </div>
+
     <template v-else-if="widget.type === 'text'">
       <!-- eslint-disable-next-line vue/no-v-html -- renderMarkdown escapes everything it does not produce itself -->
       <div class="widget__text" v-html="text" />
@@ -176,7 +219,7 @@ const isTable = computed(() => props.widget.type === "table" || (props.widget.ty
       <table class="rtable">
         <thead>
           <tr>
-            <th v-for="f in data.fields" :key="f.name" :class="{ num: numeric(f.type) }" scope="col">{{ f.name }}</th>
+            <th v-for="f in data.fields" :key="f.name" :class="{ num: numeric(f.type) }" scope="col">{{ f.name }}<Icon v-if="f.masked" name="mask" :size="12" class="rtable__mask" :label="levelHint(f.masked)" /></th>
           </tr>
         </thead>
         <tbody>
@@ -189,6 +232,8 @@ const isTable = computed(() => props.widget.type === "table" || (props.widget.ty
         </tbody>
       </table>
     </div>
+
+    <p v-if="protectionNote" class="widget__notes widget__protected"><Icon name="shield" :size="11" /> {{ protectionNote }}</p>
 
     <p v-if="notes.length" class="widget__notes">
       <template v-for="(k, n) in notes" :key="k.id"
@@ -295,6 +340,37 @@ const isTable = computed(() => props.widget.type === "table" || (props.widget.ty
 }
 .widget__error {
   font-size: var(--text-sm);
+}
+.widget__blocked {
+  display: grid;
+  flex: 1;
+  align-content: center;
+  justify-items: center;
+  gap: var(--space-2);
+  min-height: 84px;
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+  color: var(--color-text-muted);
+  text-align: center;
+}
+.widget__blocked p {
+  max-width: 52ch;
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.widget__fix {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+}
+.rtable__mask {
+  margin-left: 4px;
+  color: var(--color-text-faint);
+  vertical-align: -2px;
 }
 .widget__skeleton {
   flex: 1;

@@ -15,6 +15,8 @@ import LogsDialog from "./components/LogsDialog.vue";
 import McpDialog from "./components/McpDialog.vue";
 import QueryTab from "./components/QueryTab.vue";
 import RelationsTab from "./components/RelationsTab.vue";
+import ProtectDialog from "./components/ProtectDialog.vue";
+import ProtectionDialog from "./components/ProtectionDialog.vue";
 import ProjectDialog from "./components/ProjectDialog.vue";
 import ProjectList from "./components/ProjectList.vue";
 import SchemaTree from "./components/SchemaTree.vue";
@@ -362,6 +364,8 @@ onBeforeUnmount(() => {
     />
     <CreateTableDialog v-if="state.createTableDialog" v-bind="state.createTableDialog" @close="state.createTableDialog = null" />
     <CreateAzureDialog v-if="state.createAzureDialog" v-bind="state.createAzureDialog" @close="state.createAzureDialog = null" />
+    <ProtectionDialog v-if="state.protectionDialog" v-bind="state.protectionDialog" :key="state.protectionDialog.connectionId" @close="state.protectionDialog = null" />
+    <ProtectDialog v-if="state.protectDialog" v-bind="state.protectDialog" @close="state.protectDialog = null" />
     <ProjectDialog
       v-if="state.projectDialog"
       :project="state.projectDialog.mode === 'edit' ? state.projectDialog.project : undefined"
