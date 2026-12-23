@@ -18,6 +18,12 @@
 - A Delta Lake's storage is read from its location, so there is no separate choice for it, and the ways to sign in follow from it.
 - When you edit a connection and choose another way to sign in, DBober asks for its secret instead of keeping the old one.
 
+## 0.4.12
+
+### Fixed
+
+- **Edit widget dialog.** Long names in the "Based on" list no longer overlap, and the list is taller. Clicking its heading no longer ticks or unticks the first item. The KPI and chart options line up in columns, and the "Verified query" icon sits next to its label.
+
 ## 0.4.11
 
 ### Added
