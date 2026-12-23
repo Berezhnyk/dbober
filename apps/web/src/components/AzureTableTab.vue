@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from "vue";
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { api, type AzureEntity, type EdmType, type EntitiesPage, type EntityChange, type ResultField } from "../lib/api.ts";
 import { toCsv } from "../lib/export.ts";
+import { learnProperties, parseFilter, type FilterProblem, type FilterProperty } from "../lib/odata.ts";
 import { askAi, connectionById, errorText, schemaVersion, saveFile, toast, type Tab } from "../lib/state.ts";
 import AzurePane from "./AzurePane.vue";
 import DataGrid from "./DataGrid.vue";
+import AzureFilterHistory from "./AzureFilterHistory.vue";
+import AzureFilterRows from "./AzureFilterRows.vue";
 import EntityPanel from "./EntityPanel.vue";
 import Icon from "./Icon.vue";
+import ODataInput from "./ODataInput.vue";
 import SqlPreviewDialog from "./SqlPreviewDialog.vue";
 
 /**
- * Entities of one Azure table: an OData filter, a grid of every property seen, and a side panel
+ * Entities of one Azure table: an OData filter (typed, or built in rows), a grid of every property seen, and a side panel
  * that edits the entity under the cursor with its property types.
  */
 const props = defineProps<{ tab: Tab }>();
@@ -21,6 +25,9 @@ const readOnly = computed(() => Boolean(conn.value?.readOnly));
 const PAGE_SIZES = [50, 100, 500, 1000];
 const filter = ref("");
 const appliedFilter = ref("");
+const rowsOpen = ref(false);
+/** Everything seen in the entities loaded since the tab opened, so a narrow result keeps the suggestions. */
+const known = shallowRef<FilterProperty[]>(learnProperties([], []));
 const top = ref(100);
 const entities = shallowRef<AzureEntity[]>([]);
 const columns = ref<{ name: string; type: EdmType }[]>([]);
@@ -39,6 +46,7 @@ function merge(page: EntitiesPage, append: boolean) {
   for (const c of page.columns) if (!seen.has(c.name)) seen.set(c.name, c.type);
   columns.value = [...seen].map(([name, type]) => ({ name, type }));
   token.value = page.continuationToken;
+  known.value = learnProperties(known.value, page.entities);
 }
 
 async function load(append = false) {
@@ -63,13 +71,51 @@ async function load(append = false) {
   }
 }
 
-watch(() => [props.tab.connectionId, props.tab.table, schemaVersion.value], () => void load(), { immediate: true });
+watch(
+  () => [props.tab.connectionId, props.tab.table, schemaVersion.value],
+  (now, before) => {
+    if (before && (now[0] !== before[0] || now[1] !== before[1])) known.value = learnProperties([], []);
+    void load();
+  },
+  { immediate: true },
+);
+
+const pending = computed(() => filter.value.trim() !== appliedFilter.value);
+/** What is wrong with the filter, a moment after typing stops. */
+const problems = ref<FilterProblem[]>([]);
+let checking: ReturnType<typeof setTimeout> | undefined;
+function checkFilter() {
+  clearTimeout(checking);
+  const text = filter.value;
+  // The last word may still be on its way, so it is only judged once the filter has run.
+  problems.value = parseFilter(text, known.value).problems.filter((p) => !pending.value || !(p.unfinished || (p.severity !== "warning" && p.to === text.length && !p.fix)));
+}
+watch([filter, known], ([text], [before]) => {
+  if (text !== before) problems.value = [];
+  clearTimeout(checking);
+  checking = setTimeout(checkFilter, 500);
+});
+onBeforeUnmount(() => clearTimeout(checking));
+
+const filterInput = ref<InstanceType<typeof ODataInput>>();
+function applyFix(p: FilterProblem) {
+  const text = filter.value;
+  filter.value = text.slice(0, p.fix!.from) + p.fix!.insert + text.slice(p.fix!.to);
+  checkFilter();
+  filterInput.value?.focus();
+}
 
 function run() {
   appliedFilter.value = filter.value.trim();
   cursor.value = null;
   creating.value = false;
+  checkFilter();
   void load();
+}
+
+function useFilter(text: string) {
+  filter.value = text;
+  run();
 }
 
 function clearFilter() {
@@ -182,8 +228,6 @@ function ask() {
     `Look at the Azure table "${table.value}"${appliedFilter.value ? ` (filter: ${appliedFilter.value})` : ""}: what the entities hold, how they are partitioned, and anything that looks inconsistent between them.`,
   );
 }
-
-const EXAMPLES = ["PartitionKey eq 'eu'", "Timestamp ge datetime'2026-01-01T00:00:00Z'", "Age gt 30 and Active eq true"];
 </script>
 
 <template>
@@ -192,28 +236,37 @@ const EXAMPLES = ["PartitionKey eq 'eu'", "Timestamp ge datetime'2026-01-01T00:0
       <button class="btn btn--ghost btn--sm" type="button" @click="ask"><Icon name="sparkles" :size="14" /> Ask AI</button>
     </template>
 
-    <form class="toolbar query" @submit.prevent="run">
-      <Icon name="filter" :size="14" class="faint" />
-      <label class="query__field">
-        <span class="sr-only">OData filter</span>
-        <input v-model="filter" class="input input--sm mono" :placeholder="`Filter, e.g. ${EXAMPLES[0]}`" spellcheck="false" list="odata-examples" />
-        <datalist id="odata-examples">
-          <option v-for="x in EXAMPLES" :key="x" :value="x" />
-        </datalist>
-      </label>
-      <button class="btn btn--sm" type="submit"><Icon name="play" :size="14" /> Run</button>
-      <button v-if="appliedFilter" class="btn btn--ghost btn--sm" type="button" @click="clearFilter">Clear</button>
-      <span class="toolbar__sep" />
-      <button class="btn btn--ghost btn--sm" type="button" title="Reload" @click="load()"><Icon name="refresh" :size="14" /> Refresh</button>
-      <template v-if="!readOnly">
-        <button class="btn btn--ghost btn--sm" type="button" @click="startNew"><Icon name="plus" :size="14" /> Entity</button>
-        <button class="btn btn--ghost btn--sm" type="button" :disabled="selected.length === 0" @click="deleteSelected">
-          <Icon name="trash" :size="14" /> Delete{{ selected.length ? ` (${selected.length})` : "" }}
+    <div class="toolbar query">
+      <form class="query__filter" @submit.prevent="run">
+        <button class="btn btn--ghost btn--sm" type="button" :aria-expanded="rowsOpen" :aria-pressed="rowsOpen" title="Build the filter from a property, an operator and a value" @click="rowsOpen = !rowsOpen">
+          <Icon name="filter" :size="14" /> Filter
         </button>
-      </template>
-      <span class="toolbar__spacer" />
-      <button class="btn btn--ghost btn--sm" type="button" :disabled="!entities.length" @click="exportCsv"><Icon name="download" :size="14" /> CSV</button>
-    </form>
+        <ODataInput ref="filterInput" v-model="filter" class="query__field" label="OData filter" placeholder="Type for suggestions, e.g. PartitionKey eq 'eu'" :known="known" :problems="problems" @run="run" />
+        <AzureFilterHistory :connection-id="tab.connectionId" :table="table" @pick="useFilter" />
+        <button class="btn btn--sm" :class="{ 'btn--primary': pending }" type="submit"><Icon name="play" :size="14" /> Run</button>
+        <button v-if="appliedFilter" class="btn btn--ghost btn--sm" type="button" @click="clearFilter">Clear</button>
+      </form>
+      <div class="query__actions">
+        <span class="toolbar__sep" />
+        <button class="btn btn--ghost btn--sm" type="button" title="Reload" @click="load()"><Icon name="refresh" :size="14" /> Refresh</button>
+        <template v-if="!readOnly">
+          <button class="btn btn--ghost btn--sm" type="button" @click="startNew"><Icon name="plus" :size="14" /> Entity</button>
+          <button class="btn btn--ghost btn--sm" type="button" :disabled="selected.length === 0" @click="deleteSelected">
+            <Icon name="trash" :size="14" /> Delete{{ selected.length ? ` (${selected.length})` : "" }}
+          </button>
+        </template>
+        <span class="toolbar__spacer" />
+        <button class="btn btn--ghost btn--sm" type="button" :disabled="!entities.length" @click="exportCsv"><Icon name="download" :size="14" /> CSV</button>
+      </div>
+    </div>
+
+    <div v-if="problems[0]" class="problem" :class="`problem--${problems[0].severity}`" role="status">
+      <Icon name="alert" :size="14" />
+      <span>{{ problems[0].message }}</span>
+      <button v-if="problems[0].fix" class="btn btn--sm" type="button" @click="applyFix(problems[0])">Fix it</button>
+    </div>
+
+    <AzureFilterRows v-if="rowsOpen" v-model="filter" :known="known" @run="run" />
 
     <div v-if="error" class="notice notice--danger body-notice" role="alert"><Icon name="alert" /><pre>{{ error }}</pre></div>
 
@@ -236,7 +289,7 @@ const EXAMPLES = ["PartitionKey eq 'eu'", "Timestamp ge datetime'2026-01-01T00:0
         />
         <div v-else-if="!loading && !error" class="empty">
           <h2>{{ appliedFilter ? "No entities match" : "This table is empty" }}</h2>
-          <p v-if="appliedFilter">Nothing matches <code>{{ appliedFilter }}</code>. Filters compare types strictly: numbers without quotes, strings in single quotes.</p>
+          <p v-if="appliedFilter">Nothing matches <code>{{ appliedFilter }}</code>. Text must match exactly, including upper and lower case.</p>
           <p v-else>Entities you add show up here.</p>
           <button v-if="!readOnly && !appliedFilter" class="btn btn--primary" type="button" @click="startNew"><Icon name="plus" :size="14" /> Add an entity</button>
         </div>
@@ -283,13 +336,46 @@ const EXAMPLES = ["PartitionKey eq 'eu'", "Timestamp ge datetime'2026-01-01T00:0
 </template>
 
 <style scoped>
+/* The filter keeps a readable width; the actions move below it when the pane is narrow. */
+.query {
+  flex-wrap: wrap;
+}
+.query__filter,
+.query__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.query__filter {
+  flex: 1 1 520px;
+  min-width: 0;
+}
+.query__filter [aria-expanded="true"] {
+  background: var(--color-surface-selected);
+}
+.query__actions {
+  flex: 1 1 auto;
+}
 .query__field {
   flex: 1;
-  min-width: 160px;
-  max-width: 640px;
+  min-width: 0;
+  max-width: 900px;
 }
-.query__field .input {
-  width: 100%;
+.problem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: var(--space-1) var(--space-3);
+  border-bottom: var(--border-width) solid var(--color-border);
+  background: var(--color-info-soft);
+  font-size: var(--text-sm);
+}
+.problem--error {
+  background: var(--color-danger-soft);
+}
+.problem--warning {
+  background: var(--color-warning-soft);
 }
 .body-notice {
   margin: var(--space-2);

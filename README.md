@@ -6,7 +6,7 @@ A lightweight web client for MySQL, Azure Storage, Delta Lake and Microsoft Fabr
 - **Browse and edit**: a schema tree, a fast data grid with filters, sorting and paging, inline editing, and structure editing (columns, indexes, foreign keys, create/rename/drop) that always shows the SQL before it runs.
 - **Query**: a CodeMirror editor with MySQL highlighting and schema autocomplete, multiple result sets, cancel, history, saved queries, CSV/JSON export.
 - **Relations**: an ER diagram of each database from its foreign keys, with focus on one table and its neighbours.
-- **Azure Storage**: connect with a connection string, an account key, a SAS token or Microsoft Entra ID. Browse and edit **Tables** (OData filters, typed properties), **Blobs** (folders, preview, upload, download) and **Queues** (peek, send, dequeue, clear).
+- **Azure Storage**: connect with a connection string, an account key, a SAS token or Microsoft Entra ID. Browse and edit **Tables** (filters built in rows or typed with suggestions, typed properties), **Blobs** (folders, preview, upload, download) and **Queues** (peek, send, dequeue, clear).
 - **Delta Lake** (read-only): point DBober at a folder or bucket of Delta tables (local, S3, MinIO, R2, Azure, Google Cloud Storage) and query them with SQL through an embedded DuckDB. Browse rows, see each table's commit history, and read any earlier version (time travel).
 - **Microsoft Fabric** (read-only): query a lakehouse through its SQL analytics endpoint, or a warehouse, in T-SQL. Fabric's engine does the work, so it suits very large tables.
 - **Projects**: group connections into a project, describe what the data means in a versioned YAML **semantic model**, ask questions in project **conversations**, and keep the answers as **reports**: standalone pages of KPI labels, charts, tables and text that re-run their queries when opened.
@@ -248,6 +248,8 @@ Entra ID credentials:
 - **Managed identity**: when DBober runs in Azure; give a client id for a user-assigned identity.
 
 Keys, SAS tokens, connection strings and client secrets are encrypted like MySQL passwords. Sovereign clouds work by setting the endpoint suffix under **Advanced**.
+
+To filter a table, press **Filter** and pick a property, an operator and a value, or type OData in the filter line, which suggests properties, operators and values (Ctrl+Space shows the suggestions again). Both edit the same filter. The clock button lists the last 50 filters used on that table, to run again or remove. Tables have no fixed schema, so the properties offered are those of the entities loaded so far. Azure Tables compares text exactly, including case, and can't search inside it; "starts with" is written as a range (`Name ge 'Ol' and Name lt 'Om'`).
 
 Editing entities sends only the properties you changed (a merge), so the others keep their exact types. Removing or renaming a property replaces the whole entity; Azure doesn't report the type of whole-valued `Double`s, so they show as `Int32` and the editor asks you to check them first.
 

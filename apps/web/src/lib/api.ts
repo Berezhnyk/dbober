@@ -30,6 +30,7 @@ import type {
   EntityQuery,
   QueueInfo,
   QueueMessage,
+  FilterHistoryEntry,
   HistoryEntry,
   KnowledgeInput,
   KnowledgeItem,
@@ -163,6 +164,9 @@ export const api = {
     remove: (id: string, kind: AzureKind, name: string) => request<void>("DELETE", `${az(id)}/${AZ_PATH[kind]}/${enc(name)}`),
 
     entities: (id: string, table: string, q: EntityQuery) => request<EntitiesPage>("POST", `${az(id)}/tables/${enc(table)}/query`, q),
+    filters: (id: string, table: string) => request<FilterHistoryEntry[]>("GET", `${az(id)}/tables/${enc(table)}/filters`),
+    removeFilters: (id: string, table: string, filter?: string) =>
+      request<void>("DELETE", `${az(id)}/tables/${enc(table)}/filters${filter == null ? "" : `?filter=${enc(filter)}`}`),
     applyEntities: (id: string, table: string, changes: EntityChange[]) =>
       request<{ applied: number }>("POST", `${az(id)}/tables/${enc(table)}/changes`, { changes }),
 
