@@ -3,6 +3,7 @@ import type {
   McpStatus,
   AppInfo,
   AzureResources,
+  BlockedReport,
   BlobDetails,
   BlobInfo,
   BlobList,
@@ -19,6 +20,11 @@ import type {
   ModelVersionSummary,
   Project,
   ProjectInput,
+  ProtectedChat,
+  ProtectionChange,
+  ProtectionImpact,
+  ProtectionState,
+  ProtectionTarget,
   Report,
   ReportParam,
   ReportQuery,
@@ -43,6 +49,8 @@ import type {
   RowsPage,
   RowsQuery,
   SavedQuery,
+  SensitiveField,
+  SignInTest,
   StructureChange,
   TableDetails,
   TableSummary,
@@ -55,12 +63,15 @@ export class ApiError extends Error {
   readonly code?: string;
   readonly position?: number;
   readonly partial?: ResultSet[];
+  /** With code "protected": what the query may not use, e.g. "shop.customers.email". */
+  readonly protectedTargets?: string[];
   constructor(message: string, status: number, body: Record<string, unknown> = {}) {
     super(message);
     this.status = status;
     this.code = body.code as string | undefined;
     this.position = body.position as number | undefined;
     this.partial = body.partial as ResultSet[] | undefined;
+    this.protectedTargets = body.protectedTargets as string[] | undefined;
   }
 }
 
@@ -131,6 +142,24 @@ export const api = {
   deleteConnection: (id: string) => request<void>("DELETE", `/connections/${enc(id)}`),
   testConnection: (connection: ConnectionInput, savedId?: string) =>
     request<ConnectionTestResult>("POST", "/connections/test", { connection, savedId }),
+
+  /** Rules that keep data from agents and reports. */
+  protection: {
+    get: (id: string) => request<ProtectionState>("GET", `${base(id)}/protection`),
+    change: (id: string, changes: ProtectionChange[]) => request<ProtectionState>("POST", `${base(id)}/protection`, { changes }),
+    /** Drops suggestions. */
+    decline: (id: string, targets: ProtectionTarget[]) =>
+      request<ProtectionState>("POST", `${base(id)}/protection/decline`, { changes: targets.map((t) => ({ ...t, level: null })) }),
+    /** What a change does to reports and saved work, before it is made. */
+    impact: (id: string, changes: ProtectionChange[]) => request<ProtectionImpact>("POST", `${base(id)}/protection/impact`, { changes }),
+    candidates: (id: string, db?: string) =>
+      request<{ fields: SensitiveField[]; notSearched: number }>("GET", `${base(id)}/protection/candidates${db ? `?database=${enc(db)}` : ""}`),
+    deleteChats: (id: string, chats: Pick<ProtectedChat, "id" | "projectId">[]) => request<{ deleted: number }>("POST", `${base(id)}/protection/delete-chats`, { chats }),
+    setSignIn: (id: string, user: string, password?: string) => request<ProtectionState>("PUT", `${base(id)}/protection/sign-in`, { user, password }),
+    removeSignIn: (id: string) => request<ProtectionState>("DELETE", `${base(id)}/protection/sign-in`),
+    testSignIn: (id: string) => request<SignInTest>("POST", `${base(id)}/protection/sign-in/test`, {}),
+    grants: (id: string, user: string) => request<{ sql: string; note: string }>("GET", `${base(id)}/protection/grants?user=${enc(user)}`),
+  },
 
   databases: (id: string) => request<string[]>("GET", `${base(id)}/databases`),
   tables: (id: string, db: string) => request<TableSummary[]>("GET", `${base(id, db)}/tables`),
@@ -218,6 +247,8 @@ export const api = {
     query: (id: string, q: ReportQuery, params: ReportParam[] = []) => request<WidgetData>("POST", `/projects/${enc(id)}/query`, { ...q, params }),
 
     reports: (id: string) => request<Report[]>("GET", `/projects/${enc(id)}/reports`),
+    /** Reports with widgets that can't load because they use protected data. */
+    blockedReports: (id: string) => request<BlockedReport[]>("GET", `/projects/${enc(id)}/blocked-reports`),
     createReport: (id: string, spec: ReportSpec) => request<Report>("POST", `/projects/${enc(id)}/reports`, { spec }),
   },
 

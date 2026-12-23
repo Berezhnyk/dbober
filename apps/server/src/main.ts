@@ -21,6 +21,8 @@ import { KnowledgeService } from "./knowledge.ts";
 import { createMcpApi, McpService } from "./mcp.ts";
 import { createMcpTools } from "./mcp-tools.ts";
 import { ProjectService } from "./projects.ts";
+import { ProtectionAdmin } from "./protection-admin.ts";
+import { createProtectionApi } from "./routes-protection.ts";
 import { createBackupApi } from "./backup.ts";
 import { addLoginShellPath, createDesktopApi, exitWithParent, keyFromBase64, readFirstLine } from "./desktop.ts";
 import { createApi } from "./routes.ts";
@@ -158,6 +160,7 @@ app.route("/api", createMcpApi(mcp));
 if (config.desktop) app.route("/api", createDesktopApi());
 app.route("/api", createLogsApi({ log, store, version: VERSION, desktop: config.desktop, inDocker: config.inDocker, shellLog: config.shellLog }));
 app.route("/api", createProjectsApi({ store, projects, knowledge }));
+app.route("/api", createProtectionApi({ store, projects, admin: new ProtectionAdmin({ store, db, azure, chats: { main: agent.runtime, projects: insights.runtime } }) }));
 app.route(
   "/api",
   createBackupApi({

@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { api, type KnowledgeItem, type KnowledgeKind, type Project, type Report, type ReportParam, type ReportSpec, type ReportVersionSummary, type ReportWidget } from "../lib/api.ts";
 import { closeTab, errorText, loadProjects, openProjectTab, state, toast } from "../lib/state.ts";
+import { openProtection } from "../lib/protection.ts";
 import Icon from "./Icon.vue";
 import ReportWidgetView from "./ReportWidget.vue";
 import WidgetEditor from "./WidgetEditor.vue";
@@ -81,6 +82,34 @@ function refresh() {
   refreshKey.value++;
   updatedAt.value = new Date();
 }
+
+// Widgets that a protection rule keeps from loading. Each widget tells when it runs.
+const blocked = ref<Record<string, string[]>>({});
+function setBlocked(id: string, targets: string[] | null) {
+  if (targets) blocked.value[id] = targets;
+  else delete blocked.value[id];
+}
+const blockedWidgets = computed(() => (spec.value?.widgets ?? []).filter((w) => w.id in blocked.value));
+
+function showWidget(id: string) {
+  root.value?.querySelector(`[data-widget="${CSS.escape(id)}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+/** Opens the rules of the connection a widget reads from. */
+function seeRule(w: ReportWidget, targets: string[]) {
+  const id = project.value?.connections.find((c) => c.alias === w.query?.connection)?.connectionId;
+  if (id) openProtection(id, targets);
+}
+
+/** From a blocked widget: edits the report and opens that widget. */
+function fixWidget(id: string) {
+  if (!editing.value) startEdit();
+  const index = draft.value?.widgets.findIndex((w) => w.id === id) ?? -1;
+  if (index >= 0) widgetDialog.value = { widget: draft.value!.widgets[index]!, index };
+}
+
+// A rule was added, changed or removed: the widgets run again.
+watch(() => state.protectionVersion, refresh);
 
 /**
  * Fetches the report again and runs its widgets, so a version saved elsewhere (a conversation,
@@ -322,6 +351,14 @@ const standaloneUrl = computed(() => `/r/${props.reportId}`);
         <button v-if="!standalone" class="btn btn--primary btn--sm" type="button" @click="restore">Restore this version</button>
       </div>
 
+      <div v-if="blockedWidgets.length" class="notice notice--warning report__notice" role="status">
+        <Icon name="lock" />
+        <span>
+          {{ blockedWidgets.length }} of {{ spec.widgets.length }} widgets {{ blockedWidgets.length === 1 ? "is" : "are" }} blocked because {{ blockedWidgets.length === 1 ? "it uses" : "they use" }} protected fields:
+          <template v-for="(w, n) in blockedWidgets" :key="w.id">{{ n ? ", " : "" }}<a href="#" @click.prevent="showWidget(w.id)">{{ w.title || w.type }}</a></template>.
+        </span>
+      </div>
+
       <div v-if="stale.length && !editing && !viewing" class="notice notice--warning report__notice" role="note">
         <Icon name="book" />
         <span>
@@ -384,7 +421,11 @@ const standaloneUrl = computed(() => `/r/${props.reportId}`);
           :editing="editing"
           :first="i === 0"
           :last="i === spec.widgets.length - 1"
-          @edit="widgetDialog = { widget: w, index: i }"
+          :data-widget="w.id"
+          :can-fix="!standalone && !viewing"
+          @edit="fixWidget(w.id)"
+          @blocked="setBlocked(w.id, $event)"
+          @rule="seeRule(w, $event)"
           @remove="draft?.widgets.splice(i, 1)"
           @move="move(i, $event)"
         />

@@ -21,6 +21,9 @@ import type {
   Project,
   ProjectConnection,
   ProjectInput,
+  ProtectionLevel,
+  ProtectionRule,
+  ProtectionTarget,
   Report,
   ReportSpec,
   ReportVersionSummary,
@@ -149,6 +152,20 @@ CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
   title, body, tags, terms, item_id UNINDEXED, project_id UNINDEXED,
   tokenize = 'unicode61 remove_diacritics 2'
 );
+CREATE TABLE IF NOT EXISTS protection_rules (
+  id TEXT PRIMARY KEY,
+  connection_id TEXT NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL,
+  database TEXT NOT NULL DEFAULT '',
+  item TEXT NOT NULL DEFAULT '',
+  field TEXT NOT NULL DEFAULT '',
+  level TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  reason TEXT NOT NULL DEFAULT '',
+  author TEXT NOT NULL DEFAULT 'person',
+  created_at TEXT NOT NULL,
+  UNIQUE (connection_id, scope, database, item, field, status)
+);
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -160,6 +177,12 @@ CREATE TABLE IF NOT EXISTS conversations (
   created_at TEXT NOT NULL
 );
 `;
+
+/** Connections with how many protection rules they have. */
+const CONNECTIONS = `SELECT c.*,
+  (SELECT COUNT(*) FROM protection_rules r WHERE r.connection_id = c.id AND r.status = 'active') AS protected_count,
+  (SELECT COUNT(*) FROM protection_rules r WHERE r.connection_id = c.id AND r.status = 'suggested') AS suggested_count
+  FROM connections c`;
 
 const HISTORY_LIMIT = 1000;
 /** Filters kept for each Azure table. */
@@ -187,6 +210,8 @@ export class Store {
     if (!columns.has("fabric")) this.db.exec("ALTER TABLE connections ADD COLUMN fabric TEXT");
     if (!columns.has("assistant")) this.db.exec("ALTER TABLE connections ADD COLUMN assistant INTEGER NOT NULL DEFAULT 1");
     if (!columns.has("tags")) this.db.exec("ALTER TABLE connections ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'");
+    if (!columns.has("agent_user")) this.db.exec("ALTER TABLE connections ADD COLUMN agent_user TEXT");
+    if (!columns.has("agent_password")) this.db.exec("ALTER TABLE connections ADD COLUMN agent_password TEXT");
   }
 
   close() {
@@ -209,11 +234,11 @@ export class Store {
   // Connections -------------------------------------------------------------
 
   listConnections(): Connection[] {
-    return (this.db.prepare("SELECT * FROM connections ORDER BY name COLLATE NOCASE").all() as Row[]).map(toConnection);
+    return (this.db.prepare(`${CONNECTIONS} ORDER BY c.name COLLATE NOCASE`).all() as Row[]).map(toConnection);
   }
 
   getConnection(id: string): Connection | undefined {
-    const row = this.db.prepare("SELECT * FROM connections WHERE id = ?").get(id) as Row | undefined;
+    const row = this.db.prepare(`${CONNECTIONS} WHERE c.id = ?`).get(id) as Row | undefined;
     return row ? toConnection(row) : undefined;
   }
 
@@ -231,6 +256,22 @@ export class Store {
     const row = this.db.prepare("SELECT password FROM connections WHERE id = ?").get(id) as Row | undefined;
     const sealed = row?.password;
     return typeof sealed === "string" && sealed ? this.box.decrypt(sealed) : undefined;
+  }
+
+  /** The sign-in agents and reports read with, decrypted. MySQL only; undefined when there is none. */
+  getAgentSignIn(id: string): { user: string; password: string | undefined } | undefined {
+    const row = this.db.prepare("SELECT agent_user, agent_password FROM connections WHERE id = ?").get(id) as Row | undefined;
+    if (typeof row?.agent_user !== "string" || !row.agent_user) return undefined;
+    return { user: row.agent_user, password: typeof row.agent_password === "string" && row.agent_password ? this.box.decrypt(row.agent_password) : undefined };
+  }
+
+  /** Null removes it. An undefined password keeps the saved one. */
+  setAgentSignIn(id: string, signIn: { user: string; password?: string } | null) {
+    if (!signIn) this.db.prepare("UPDATE connections SET agent_user = NULL, agent_password = NULL WHERE id = ?").run(id);
+    else {
+      this.db.prepare("UPDATE connections SET agent_user = ? WHERE id = ?").run(signIn.user, id);
+      if (signIn.password !== undefined) this.db.prepare("UPDATE connections SET agent_password = ? WHERE id = ?").run(signIn.password ? this.box.encrypt(signIn.password) : null, id);
+    }
   }
 
   createConnection(input: ConnectionInput): Connection {
@@ -303,10 +344,12 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, fabric, tags, created_at, updated_at)
-         SELECT ?, kind, ?, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, fabric, tags, ?, ? FROM connections WHERE id = ?`,
+        `INSERT INTO connections (id, kind, name, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, fabric, tags, agent_user, agent_password, created_at, updated_at)
+         SELECT ?, kind, ?, host, port, user, password, database, color, read_only, assistant, ssl, azure, delta, fabric, tags, agent_user, agent_password, ?, ? FROM connections WHERE id = ?`,
       )
       .run(copyId, name?.trim() || this.copyName("connections", source.name), now, now, id);
+    // The copy reads the same data, so it gets the same protection.
+    for (const r of this.listProtection(id)) this.addProtection(copyId, r, r);
     return this.getConnection(copyId);
   }
 
@@ -324,6 +367,34 @@ export class Store {
     this.db.prepare("DELETE FROM filter_history WHERE connection_id = ?").run(id);
     this.db.prepare("UPDATE saved_queries SET connection_id = NULL WHERE connection_id = ?").run(id);
     return Number(this.db.prepare("DELETE FROM connections WHERE id = ?").run(id).changes) > 0;
+  }
+
+  // Protected data ------------------------------------------------------------
+
+  listProtection(connectionId: string): ProtectionRule[] {
+    return (this.db.prepare("SELECT * FROM protection_rules WHERE connection_id = ? ORDER BY scope <> 'connection', database, item, field, status").all(connectionId) as Row[]).map(toRule);
+  }
+
+  /** Adds a rule, or changes the level of the one that is there. An active rule replaces a suggestion for the same thing. */
+  addProtection(connectionId: string, target: ProtectionTarget, rule: { level: ProtectionLevel; status: ProtectionRule["status"]; reason?: string; author: ProtectionRule["author"] }) {
+    this.db
+      .prepare(
+        `INSERT INTO protection_rules (id, connection_id, scope, database, item, field, level, status, reason, author, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (connection_id, scope, database, item, field, status) DO UPDATE SET level = excluded.level, reason = CASE WHEN excluded.reason = '' THEN reason ELSE excluded.reason END`,
+      )
+      .run(randomUUID(), connectionId, target.scope, target.database, target.item, target.field, rule.level, rule.status, rule.reason ?? "", rule.author, new Date().toISOString());
+    if (rule.status === "active") this.removeProtection(connectionId, target, "suggested");
+  }
+
+  removeProtection(connectionId: string, target: ProtectionTarget, status: ProtectionRule["status"]) {
+    this.db
+      .prepare("DELETE FROM protection_rules WHERE connection_id = ? AND scope = ? AND database = ? AND item = ? AND field = ? AND status = ?")
+      .run(connectionId, target.scope, target.database, target.item, target.field, status);
+  }
+
+  /** Whether anything is kept from agents: a rule, or a connection with assistant access off. */
+  keepsDataFromAgents(): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM protection_rules WHERE status = 'active' UNION ALL SELECT 1 FROM connections WHERE assistant = 0 LIMIT 1").get());
   }
 
   // History -----------------------------------------------------------------
@@ -775,8 +846,26 @@ function toConnection(r: Row): Connection {
     ...(r.azure ? { azure: JSON.parse(String(r.azure)) as AzureStorageOptions } : {}),
     ...(r.delta ? { delta: JSON.parse(String(r.delta)) as DeltaLakeOptions } : {}),
     ...(r.fabric ? { fabric: JSON.parse(String(r.fabric)) as FabricOptions } : {}),
+    protectedCount: Number(r.protected_count ?? 0),
+    suggestedCount: Number(r.suggested_count ?? 0),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
+  };
+}
+
+function toRule(r: Row): ProtectionRule {
+  return {
+    id: String(r.id),
+    connectionId: String(r.connection_id),
+    scope: r.scope as ProtectionRule["scope"],
+    database: String(r.database),
+    item: String(r.item),
+    field: String(r.field),
+    level: r.level as ProtectionLevel,
+    status: r.status === "suggested" ? "suggested" : "active",
+    reason: String(r.reason),
+    author: r.author as ProtectionRule["author"],
+    createdAt: String(r.created_at),
   };
 }
 

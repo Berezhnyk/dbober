@@ -22,6 +22,7 @@ const props = withDefaults(defineProps<{ name: IconName; size?: number; label?: 
     :aria-hidden="props.label ? undefined : 'true'"
     class="icon"
   >
+    <title v-if="props.label">{{ props.label }}</title>
     <path :d="PATHS[props.name]" />
   </svg>
 </template>

@@ -1,10 +1,12 @@
 import { defineTool, StringEnum, Type, ui, type Hook } from "@klymbak/server";
-import { EDM_TYPES, toAzureError, type AzureStorageService } from "./azure.ts";
+import { EDM_TYPES, toAzureError } from "./azure.ts";
+import { noteText, type GuardedAzure } from "./guarded.ts";
+import { log } from "./log.ts";
 import { DbError } from "./mysql.ts";
 import type { EdmType, EntityProperty, QueueMessage } from "./types.ts";
 
 /** Azure Storage tools for the assistant: Tables, Blobs and Queues. Writes wait for approval. */
-export function createAzureTools({ azure, agentMaxRows }: { azure: AzureStorageService; agentMaxRows: number }) {
+export function createAzureTools({ azure, agentMaxRows }: { azure: GuardedAzure; agentMaxRows: number }) {
   const connectionArgs = {
     connection_id: Type.String({ description: "Id of a saved Azure Storage connection, from list_connections or the screen context." }),
   };
@@ -19,6 +21,10 @@ export function createAzureTools({ azure, agentMaxRows }: { azure: AzureStorageS
 
   const fail = (error: unknown) => {
     const e = toAzureError(error);
+    if (e.code === "protected") {
+      log.failed(error);
+      return { text: `Protected data: ${e.message}`, isError: true };
+    }
     return { text: `Azure Storage error${e.code ? ` ${e.code}` : ""}: ${e.message}`, isError: true };
   };
 
@@ -31,10 +37,11 @@ export function createAzureTools({ azure, agentMaxRows }: { azure: AzureStorageS
     execute: async ({ connection_id }) => {
       try {
         const r = await azure.resources(connection_id);
+        const closed = azure.closed(connection_id);
         const part = (title: string, list: string[] | { error: string }) =>
           `${title}: ${Array.isArray(list) ? list.join(", ") || "none" : `error: ${list.error}`}`;
         return {
-          text: [`Account ${r.account}`, part("Tables", r.tables), part("Blob containers", r.containers), part("Queues", r.queues)].join("\n"),
+          text: [`Account ${r.account}`, part("Tables", r.tables), part("Blob containers", r.containers), part("Queues", r.queues), ...(closed.length ? [`Protected, so you can't use: ${closed.map((c) => `${c.scope} ${c.name}`).join(", ")}`] : [])].join("\n"),
           data: r,
         };
       } catch (error) {
@@ -79,7 +86,7 @@ export function createAzureTools({ azure, agentMaxRows }: { azure: AzureStorageS
         }
         const keys = ["PartitionKey", "RowKey", ...columns];
         return {
-          text: `${page.entities.length} entities${page.continuationToken ? ` (more available, continuation_token ${page.continuationToken})` : ""}.\n${lines.join("\n")}`,
+          text: `${page.entities.length} entities${page.continuationToken ? ` (more available, continuation_token ${page.continuationToken})` : ""}.\n${lines.join("\n")}${noteText(page.protection)}`,
           ui: ui.table({
             title: `${table}${filter ? ` where ${filter}` : ""}`,
             columns: keys.map((k, i) => ({ key: `c${i}`, label: k })),

@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { api, type Project, type Report } from "../lib/api.ts";
+import { api, type BlockedReport, type Project, type Report } from "../lib/api.ts";
 import { activeTab, duplicateProject, errorText, loadProjects, openProjectTab, openReportTab, state, toast, type ProjectSection } from "../lib/state.ts";
 import type { IconName } from "../lib/icons.ts";
+import { blockedById, blockedText } from "../lib/protection.ts";
 import Icon from "./Icon.vue";
 
 /** The Projects side of the sidebar: each project with its model, conversations and reports. */
 const filter = ref("");
 const reports = ref<Record<string, Report[]>>({});
+const blocked = ref<Record<string, BlockedReport>>({});
 const menu = ref<{ x: number; y: number; items: { label: string; icon: IconName; danger?: boolean; run: () => void }[] } | null>(null);
 
 const shown = computed(() => {
@@ -26,6 +28,7 @@ const isOpen = (p: Project) => state.expanded.has(`p:${p.id}`);
 async function loadReports(id: string) {
   try {
     reports.value[id] = await api.projects.reports(id);
+    Object.assign(blocked.value, Object.fromEntries(reports.value[id].map((r) => [r.id, undefined])), await blockedById(id));
   } catch {
     reports.value[id] = [];
   }
@@ -42,7 +45,7 @@ function toggle(p: Project) {
 
 // Keep report lists fresh when projects change (a conversation saved a report, etc.).
 watch(
-  () => state.projects.map((p) => `${p.id}:${p.reportCount}:${p.updatedAt}`).join(),
+  () => state.projects.map((p) => `${p.id}:${p.reportCount}:${p.updatedAt}`).join() + state.protectionVersion,
   () => {
     for (const p of state.projects) if (isOpen(p)) void loadReports(p.id);
   },
@@ -146,6 +149,7 @@ async function remove(p: Project) {
                     <button class="node__main" type="button" :title="r.spec.description || r.spec.title" @click="openReportTab(r.id, p.id, r.spec.title)">
                       <Icon name="chart" :size="13" class="node__icon node__icon--report" />
                       <span class="node__name">{{ r.spec.title }}</span>
+                      <Icon v-if="blocked[r.id]" name="lock" :size="12" class="node__blocked" :label="blockedText(blocked[r.id]!)" />
                     </button>
                   </div>
                 </li>
@@ -305,6 +309,10 @@ async function remove(p: Project) {
 }
 .node--project .node__name {
   font-weight: var(--weight-strong);
+}
+.node__blocked {
+  flex: none;
+  color: var(--color-warning);
 }
 .node__meta {
   color: var(--color-text-faint);

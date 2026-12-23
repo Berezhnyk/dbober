@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { ResultField } from "../lib/api.ts";
+import type { ProtectionLevel, ResultField } from "../lib/api.ts";
+import { levelHint } from "../lib/protection.ts";
 import { toast } from "../lib/state.ts";
 import Icon from "./Icon.vue";
 
@@ -25,8 +26,12 @@ const props = withDefaults(
     /** Columns that form the primary key, marked in the header. */
     keyColumns?: string[];
     rowOffset?: number;
+    /** Columns agents and reports don't get as they are, by name. */
+    protection?: Record<string, ProtectionLevel>;
+    /** Offers "Protect from agents" on a right-click of a column header. */
+    protectable?: boolean;
   }>(),
-  { editable: false, edits: () => ({}), sortable: false, selected: () => [], keyColumns: () => [], rowOffset: 0 },
+  { editable: false, edits: () => ({}), sortable: false, selected: () => [], keyColumns: () => [], rowOffset: 0, protection: () => ({}), protectable: false },
 );
 
 const emit = defineEmits<{
@@ -35,6 +40,8 @@ const emit = defineEmits<{
   select: [rows: number[]];
   /** The active cell moved to this row (click or keyboard). */
   cursor: [row: number];
+  /** Protect this column, or change how it is protected. */
+  protect: [field: ResultField];
 }>();
 
 const ROW = 26;
@@ -89,7 +96,7 @@ watch(
   () => [props.fields, props.rows.length > 0] as const,
   () => {
     widths.value = props.fields.map((f, c) => {
-      let chars = f.name.length + 3;
+      let chars = f.name.length + (props.protection[f.name] ? 6 : 3);
       for (let r = 0; r < Math.min(props.rows.length, 60); r++) chars = Math.max(chars, display(props.rows[r]?.[c]).length);
       return Math.min(Math.max(chars * 7.4 + 24, 64), 360);
     });
@@ -220,6 +227,19 @@ function openMenu(event: MouseEvent, row: number, col: number) {
   menu.value = { row, col, x: Math.min(event.clientX, window.innerWidth - 200), y: Math.min(event.clientY, window.innerHeight - 110) };
 }
 
+const headerMenu = ref<{ field: ResultField; x: number; y: number } | null>(null);
+function openHeaderMenu(event: MouseEvent, field: ResultField) {
+  if (!props.protectable) return;
+  event.preventDefault();
+  headerMenu.value = { field, x: Math.min(event.clientX, window.innerWidth - 220), y: event.clientY };
+}
+
+function protectColumn() {
+  const field = headerMenu.value?.field;
+  headerMenu.value = null;
+  if (field) emit("protect", field);
+}
+
 function menuAction(action: "edit" | "null" | "copy") {
   const m = menu.value;
   menu.value = null;
@@ -279,10 +299,11 @@ const contentWidth = computed(() => 44 + widths.value.reduce((a, b) => a + b, 0)
     >
       <div class="grid__header" role="row" :style="{ gridTemplateColumns: template, width: `${contentWidth}px` }">
         <div class="grid__corner" role="columnheader"><span class="sr-only">Row</span></div>
-        <div v-for="(f, c) in fields" :key="c" class="grid__th" role="columnheader" :aria-sort="sort?.column === f.name ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined">
+        <div v-for="(f, c) in fields" :key="c" class="grid__th" role="columnheader" :aria-sort="sort?.column === f.name ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined" @contextmenu="openHeaderMenu($event, f)">
           <button v-if="sortable" class="grid__sort" type="button" :title="`${f.name} (${f.type}${f.nullable === false ? ', NOT NULL' : ''})`" @click="emit('sort', f.name)">
             <Icon v-if="keyColumns.includes(f.name)" name="key" :size="12" class="grid__key" label="Primary key" />
             <span class="grid__th-name">{{ f.name }}</span>
+            <Icon v-if="protection[f.name]" name="shield" :size="12" class="grid__shield" :label="levelHint(protection[f.name]!)" />
             <Icon v-if="sort?.column === f.name" :name="sort.dir === 'asc' ? 'chevronDown' : 'chevronRight'" :size="12" :class="{ 'grid__sort-up': sort.dir === 'asc' }" />
           </button>
           <span v-else class="grid__sort" :title="`${f.name} (${f.type}${f.nullable === false ? ', NOT NULL' : ''})`">
@@ -354,6 +375,10 @@ const contentWidth = computed(() => 44 + widths.value.reduce((a, b) => a + b, 0)
       <div v-if="total === 0" class="grid__empty faint">No rows</div>
     </div>
     <Teleport to="body">
+      <div v-if="headerMenu" class="grid__menu-backdrop" @mousedown="headerMenu = null" @contextmenu.prevent="headerMenu = null" />
+      <div v-if="headerMenu" class="grid__menu" role="menu" :style="{ left: `${headerMenu.x}px`, top: `${headerMenu.y}px` }">
+        <button type="button" role="menuitem" @click="protectColumn">{{ protection[headerMenu.field.name] ? "Change protection" : "Protect from agents and reports" }}</button>
+      </div>
       <div v-if="menu" class="grid__menu-backdrop" @mousedown="menu = null" @contextmenu.prevent="menu = null" />
       <div v-if="menu" class="grid__menu" role="menu" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }">
         <button v-if="canEdit(menu.row)" type="button" role="menuitem" @click="menuAction('edit')">Edit<kbd>Enter</kbd></button>
@@ -440,6 +465,10 @@ button.grid__sort:hover {
 }
 .grid__key {
   color: var(--color-key);
+}
+.grid__shield {
+  flex: none;
+  color: var(--color-accent);
 }
 .grid__resize {
   position: absolute;

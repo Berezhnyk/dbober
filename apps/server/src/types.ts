@@ -151,11 +151,116 @@ export interface Connection extends Omit<ConnectionInput, "password" | "kind" | 
   assistant: boolean;
   id: string;
   hasPassword: boolean;
+  /** How many protection rules are active, and how many suggestions wait. */
+  protectedCount: number;
+  suggestedCount: number;
   createdAt: string;
   updatedAt: string;
 }
 
+/**
+ * What agents and reports get of a protected field: nothing, a***@x.cz or the last 4 characters,
+ * only the year of a date, or the same code for the same value. Whole tables, containers, queues
+ * and connections can only be hidden.
+ */
+export type ProtectionLevel = "hidden" | "partial" | "year" | "code";
+
+/** "table" also stands for an Azure table. */
+export type ProtectionScope = "connection" | "table" | "field" | "container" | "queue";
+
+export interface ProtectionTarget {
+  scope: ProtectionScope;
+  /** The database or schema; "" for Azure Storage and whole connections. */
+  database: string;
+  /** The table, container or queue; "" for a whole connection. */
+  item: string;
+  /** "" unless scope is "field". */
+  field: string;
+}
+
+export interface ProtectionRule extends ProtectionTarget {
+  id: string;
+  connectionId: string;
+  level: ProtectionLevel;
+  /** A suggestion does nothing until a person accepts it. */
+  status: "active" | "suggested";
+  /** Why, in the words of whoever suggested it. */
+  reason: string;
+  author: "person" | "assistant" | "mcp";
+  createdAt: string;
+}
+
+/** A null level takes the rule away. */
+export interface ProtectionChange extends ProtectionTarget {
+  level: ProtectionLevel | null;
+}
+
+/** A field whose name looks like it holds personal or secret data. */
+export interface SensitiveField extends ProtectionTarget {
+  level: ProtectionLevel;
+  reason: string;
+}
+
+/** MySQL: the second sign-in agents and reports read with. */
+export interface AgentSignIn {
+  user: string | null;
+  hasPassword: boolean;
+  /** When the last test proved that MySQL refuses every hidden field, for the rules as they are now. */
+  provenAt: string | null;
+}
+
+export interface ProtectionState {
+  rules: ProtectionRule[];
+  /** "database": MySQL itself refuses hidden fields. "dbober": DBober checks each query. */
+  enforcement: "database" | "dbober";
+  signIn: AgentSignIn | null;
+}
+
+/** What a set of rules does to a report's widget. "partial": the widget loads without the field, or with masked values. */
+export type WidgetEffect = "blocked" | "partial";
+
+export interface ProtectedChat {
+  id: string;
+  title: string;
+  /** Null for a chat with the main assistant. */
+  projectId: string | null;
+}
+
+export interface ProtectionImpact {
+  reports: { id: string; title: string; projectId: string; project: string; widgets: { id: string; title: string; effect: WidgetEffect; fields: string[] }[] }[];
+  queries: { id: string; title: string; projectId: string; project: string; effect: WidgetEffect; fields: string[] }[];
+  /** Text a person may want to read through, because it names the field and could quote values. */
+  mentions: { kind: "saved query" | "knowledge" | "semantic model"; id: string; title: string; projectId: string | null }[];
+  /** Saved chats that worked with the data, and may hold values from before. */
+  conversations: ProtectedChat[];
+}
+
+/** Which reports have widgets that can't load, for the marks in lists. */
+export interface BlockedReport {
+  reportId: string;
+  widgets: { id: string; title: string; fields: string[] }[];
+}
+
+/** The outcome of checking the agents' own MySQL sign-in. */
+export interface SignInTest {
+  ok: boolean;
+  /** Protected things this sign-in can still read. */
+  readable: string[];
+  /** Rules for things that are not there any more. */
+  missing: string[];
+  message: string;
+}
+
+/** What the rules did to a result. */
+export interface ProtectionNote {
+  /** Left out of the result: "customers.email". */
+  hidden: string[];
+  masked: { field: string; level: ProtectionLevel }[];
+}
+
 export interface ColumnInfo {
+  /** Set for agents and in drafts, when a rule covers the field. */
+  protected?: ProtectionLevel;
   name: string;
   type: string;
   nullable: boolean;
@@ -185,6 +290,8 @@ export interface ForeignKey {
 }
 
 export interface TableSummary {
+  /** Set for agents when the whole table is hidden from them. */
+  protected?: boolean;
   name: string;
   type: "table" | "view";
   engine: string | null;
@@ -208,7 +315,7 @@ export interface TableDetails extends TableSummary {
 
 export interface Relations {
   schema: string;
-  tables: { name: string; type: "table" | "view"; columns: Pick<ColumnInfo, "name" | "type" | "key" | "nullable">[] }[];
+  tables: { name: string; type: "table" | "view"; columns: Pick<ColumnInfo, "name" | "type" | "key" | "nullable" | "protected">[]; protected?: boolean }[];
   foreignKeys: ForeignKey[];
 }
 
@@ -218,6 +325,8 @@ export interface ResultField {
   table?: string;
   /** Set for table data: whether the column accepts NULL. */
   nullable?: boolean;
+  /** Set for reports: the values are masked. */
+  masked?: ProtectionLevel;
 }
 
 export interface ResultSet {
@@ -235,9 +344,13 @@ export interface ResultSet {
 export interface QueryResult {
   results: ResultSet[];
   durationMs: number;
+  /** Set for agents and reports when protected tables were read. */
+  protection?: ProtectionNote;
 }
 
 export interface QueryError {
+  /** With code "protected": what the query may not use, e.g. "shop.customers.email". */
+  protectedTargets?: string[];
   error: string;
   code?: string;
   sqlState?: string;
@@ -775,6 +888,7 @@ export interface WidgetData {
   scanned?: number;
   /** Azure: true when the scan stopped at the entity limit, so aggregates cover only part of the table. */
   partial?: boolean;
+  protection?: ProtectionNote;
 }
 
 export interface ConversationMeta {

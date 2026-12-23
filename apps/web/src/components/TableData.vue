@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue
 import { api, type FilterOp, type RowChange, type RowsPage, type RowsQuery } from "../lib/api.ts";
 import { toCsv } from "../lib/export.ts";
 import { connectionById, errorText, openQueryTab, saveFile, toast, type Tab } from "../lib/state.ts";
+import { columnLevels, protectField, target } from "../lib/protection.ts";
 import DataGrid from "./DataGrid.vue";
 import Icon from "./Icon.vue";
 import SqlPreviewDialog from "./SqlPreviewDialog.vue";
@@ -329,6 +330,9 @@ const pageEnd = computed(() => offset.value + loadedCount.value);
         :selected="selected"
         :key-columns="page.primaryKey"
         :row-offset="offset"
+        :protection="columnLevels(tab.connectionId, tab.database!, tab.table!, page.fields.map((f) => f.name))"
+        protectable
+        @protect="protectField(tab.connectionId, target('field', tab.database!, tab.table!, $event.name), $event.type)"
         @edit="onEdit"
         @sort="onSort"
         @select="selected = $event"

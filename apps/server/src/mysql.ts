@@ -29,11 +29,14 @@ export class DbError extends Error {
   readonly code?: string;
   readonly sqlState?: string;
   readonly status: number;
-  constructor(message: string, options: { code?: string; sqlState?: string; status?: number; /** The error this one explains, for the log. */ cause?: unknown } = {}) {
+  /** With code "protected": what the query may not use. */
+  readonly protectedTargets?: string[];
+  constructor(message: string, options: { code?: string; sqlState?: string; status?: number; protectedTargets?: string[]; /** The error this one explains, for the log. */ cause?: unknown } = {}) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.code = options.code;
     this.sqlState = options.sqlState;
     this.status = options.status ?? 400;
+    this.protectedTargets = options.protectedTargets;
   }
 }
 
@@ -48,6 +51,20 @@ export interface QueryOptions {
   runId?: string;
   /** Stops the query when aborted. The call rejects right away, without waiting for the engine. */
   signal?: AbortSignal;
+  /** Set for agents and reports on a connection with protected data, or with a sign-in of their own. */
+  guard?: QueryGuard;
+}
+
+/** How the engine helps to keep protected data out. See guarded.ts. */
+export interface QueryGuard {
+  /** MySQL: use the agents' own sign-in. */
+  agentSignIn?: boolean;
+  /** MySQL: read quotes the way the guard read them, whatever the server's sql_mode says. */
+  plainQuotes?: boolean;
+  /** DuckDB: safe versions of protected tables, as temporary views. */
+  setup?: string[];
+  /** DuckDB: checks its own parse of the query. */
+  checkTree?: (tree: unknown, tables: { schema: string; name: string }[]) => void;
 }
 
 const SYSTEM_SCHEMAS = new Set(["information_schema", "mysql", "performance_schema", "sys"]);
@@ -57,7 +74,7 @@ export class MySqlService {
   private readonly pools = new Map<string, Pool>();
   /** In a container, a refused "localhost" gets a hint about host.docker.internal. */
   inDocker = false;
-  private readonly running = new Map<string, { connectionId: string; threadId: number }>();
+  private readonly running = new Map<string, { connectionId: string; threadId: number; agent: boolean }>();
   private readonly store: Store;
 
   constructor(store: Store) {
@@ -100,22 +117,28 @@ export class MySqlService {
     return conn;
   }
 
-  pool(id: string): Pool {
-    let pool = this.pools.get(id);
+  /** `agent`: the pool of the agents' own sign-in, where the connection has one. */
+  pool(id: string, agent = false): Pool {
+    const signIn = agent ? this.store.getAgentSignIn(id) : undefined;
+    const key = signIn ? `${id}#agent` : id;
+    let pool = this.pools.get(key);
     if (!pool) {
       const conn = this.connection(id);
       if (conn.kind !== "mysql") throw new DbError(`"${conn.name}" is ${conn.kind === "delta" ? "a Delta Lake" : conn.kind === "fabric" ? "a Fabric SQL" : "an Azure Storage"} connection, not MySQL.`, { code: "wrong_kind" });
-      pool = mysql.createPool(this.options(conn, this.store.getPassword(id)));
-      this.pools.set(id, pool);
+      pool = mysql.createPool(signIn ? this.options({ ...conn, user: signIn.user }, signIn.password) : this.options(conn, this.store.getPassword(id)));
+      this.pools.set(key, pool);
     }
     return pool;
   }
 
   /** Closes a connection's pool, e.g. after it was edited or deleted. */
   async forget(id: string) {
-    const pool = this.pools.get(id);
-    this.pools.delete(id);
-    await pool?.end().catch(() => {});
+    const pools = [id, `${id}#agent`].map((key) => {
+      const pool = this.pools.get(key);
+      this.pools.delete(key);
+      return pool;
+    });
+    await Promise.all(pools.map((pool) => pool?.end().catch(() => {})));
   }
 
   async closeAll() {
@@ -142,11 +165,12 @@ export class MySqlService {
     }
   }
 
-  private async withConnection<T>(id: string, database: string | null | undefined, fn: (c: PoolConnection) => Promise<T>): Promise<T> {
+  private async withConnection<T>(id: string, database: string | null | undefined, fn: (c: PoolConnection) => Promise<T>, agent = false): Promise<T> {
     let c: PoolConnection;
     try {
-      c = await this.pool(id).getConnection();
+      c = await this.pool(id, agent).getConnection();
     } catch (error) {
+      if (agent && this.store.getAgentSignIn(id)) throw new DbError(`The sign-in for agents and reports did not work: ${toDbError(error).message.replace(/\.+$/, "")}. The person can fix it in Protected data.`, { code: toDbError(error).code, cause: error });
       const e = this.withHostHint(toDbError(error), this.store.getConnection(id)?.host);
       throw missingPasswordHint(e, this.store.getConnection(id)?.hasPassword);
     }
@@ -338,9 +362,20 @@ export class MySqlService {
       }
     }
     const started = performance.now();
+    const agent = Boolean(options.guard?.agentSignIn);
     return this.withConnection(id, options.database, async (c) => {
       const threadId = c.threadId;
-      if (options.runId && threadId != null) this.running.set(options.runId, { connectionId: id, threadId });
+      if (options.runId && threadId != null) this.running.set(options.runId, { connectionId: id, threadId, agent });
+      let sqlMode: string | undefined;
+      if (options.guard?.plainQuotes) {
+        const [rows] = await c.query<mysql.RowDataPacket[]>("SELECT @@SESSION.sql_mode AS mode");
+        const mode = String(rows[0]?.mode ?? "");
+        const plain = mode.split(",").filter((m) => !["ANSI", "ANSI_QUOTES", "NO_BACKSLASH_ESCAPES"].includes(m));
+        if (plain.join(",") !== mode) {
+          await c.query("SET SESSION sql_mode = ?", [plain.join(",")]);
+          sqlMode = mode;
+        }
+      }
       if (readOnly) await c.query("SET SESSION TRANSACTION READ ONLY");
       if (options.timeoutMs) await c.query(`SET SESSION max_execution_time = ${Math.max(0, Math.floor(options.timeoutMs))}`);
       const results: ResultSet[] = [];
@@ -366,16 +401,17 @@ export class MySqlService {
         if (options.runId) this.running.delete(options.runId);
         if (readOnly) await c.query("SET SESSION TRANSACTION READ WRITE").catch(() => {});
         if (options.timeoutMs) await c.query("SET SESSION max_execution_time = 0").catch(() => {});
+        if (sqlMode !== undefined) await c.query("SET SESSION sql_mode = ?", [sqlMode]).catch(() => {});
       }
       return { results, durationMs: Math.round(performance.now() - started) };
-    });
+    }, agent);
   }
 
   /** Stops a running query with KILL QUERY on another session. */
   async cancel(runId: string): Promise<boolean> {
     const run = this.running.get(runId);
     if (!run) return false;
-    await this.withConnection(run.connectionId, null, (c) => c.query(`KILL QUERY ${Number(run.threadId)}`));
+    await this.withConnection(run.connectionId, null, (c) => c.query(`KILL QUERY ${Number(run.threadId)}`), run.agent);
     return true;
   }
 
@@ -719,5 +755,5 @@ export function toDbError(error: unknown): DbError {
 
 export function errorBody(error: DbError): QueryError & { statementOffset?: number; partial?: ResultSet[] } {
   const extra = error as DbError & { statementOffset?: number; partial?: ResultSet[] };
-  return { error: error.message, code: error.code, sqlState: error.sqlState, position: extra.statementOffset, partial: extra.partial };
+  return { error: error.message, code: error.code, sqlState: error.sqlState, position: extra.statementOffset, partial: extra.partial, ...(error.protectedTargets ? { protectedTargets: error.protectedTargets } : {}) };
 }

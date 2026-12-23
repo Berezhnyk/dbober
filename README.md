@@ -293,6 +293,7 @@ DBober holds credentials to your databases, so it is locked down by default:
 - **Read-only connections** refuse writes from you and the assistant, and run in a `READ ONLY` MySQL session. For real protection, also connect with a database user that only has `SELECT`.
 - **The assistant** sends your messages, and the schemas and rows it reads, to the model provider you configured (the chat says which). Turn off **Let the assistant and MCP clients use this connection** to keep a connection out of both entirely; new connections tagged red (production) start with it off. With `LMSTUDIO_URL` or `OLLAMA_URL`, nothing leaves your network.
 - **The MCP server is off** until you turn it on, and then needs its own token (see [MCP server](#mcp-server)).
+- **Protected data** hides or masks single fields, tables, containers and queues for the assistants, MCP clients and reports (see [Protected data](#protected-data)).
 
 To reach DBober from other machines, put it behind a reverse proxy with HTTPS (Caddy, nginx, Traefik), set `DBOBER_TRUST_PROXY=true` and `DBOBER_PUBLIC_URL`, and keep the container port bound to `127.0.0.1`. A minimal Caddyfile:
 
@@ -303,6 +304,26 @@ dbober.example.com {
 ```
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## Protected data
+
+Rules that keep data from the assistants, MCP clients and reports. You still see everything in your own tables and queries. Reports follow the rules for everyone who opens them, you included.
+
+Right-click a column in a table's data, use the shield in its **Structure**, or right-click a table, container or queue. **Protected data** in a connection's menu lists the rules, finds fields whose names look sensitive, and can hide a whole connection.
+
+| Level | Agents and reports get | |
+| --- | --- | --- |
+| Hidden | nothing | `SELECT *` leaves the field out; a query that names it is refused |
+| Partly masked | `a***@example.com`, or the last 4 characters | filters and joins see the masked value too |
+| Year only | `1984` | for dates |
+| Code | the same code for the same value | can be counted, grouped and joined, not read |
+
+Tables, containers, queues and connections can only be hidden. Agents still see the names of protected things, so they can tell you why something is missing.
+
+- **Reports**: a widget that uses a hidden field shows which field it is instead of its data. DBober lists the affected reports before you save a rule.
+- **Suggestions**: the assistant can propose rules, which you approve in the chat. Those from an MCP client wait in **Protected data**. Agents can only add protection, never change or remove a rule.
+- **How it is enforced**: DBober swaps protected tables for a safe version in each query, and refuses what it can't follow for certain, such as views, functions and procedures that read a protected table. On MySQL you can also have the database enforce it: DBober writes the `GRANT` statements for a second user and tests that MySQL refuses every hidden field.
+- **Limits**: chats and knowledge from before a rule keep the values they hold (DBober offers to delete the chats). Table definitions stay visible, including default values and the members of an `ENUM`. Partly masked values and years can still narrow down who someone is, so hide what must not be guessed. Masking on MySQL needs MySQL 8 or MariaDB 10.2 and newer.
 
 ## The assistant
 

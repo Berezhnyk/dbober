@@ -1,6 +1,6 @@
 import { computed, reactive, watch } from "vue";
 import { download } from "./export.ts";
-import { api, type AppInfo, type AzureKind, type AzureResources, type Connection, type KnowledgeInput, type Project, type Relations, type TableSummary } from "./api.ts";
+import { api, type AppInfo, type AzureKind, type AzureResources, type Connection, type KnowledgeInput, type Project, type ProtectionChange, type ProtectionState, type Relations, type TableSummary } from "./api.ts";
 
 export type TabKind = "query" | "table" | "relations" | "azure-table" | "azure-container" | "azure-queue" | "project" | "report";
 
@@ -101,6 +101,14 @@ export const state = reactive({
   aiKeysDialog: false,
   mcpDialog: false,
   logsDialog: false,
+  /** The rules of each connection that has any, or waiting suggestions. */
+  protection: {} as Record<string, ProtectionState>,
+  /** Goes up with every rule change, so open reports run again. */
+  protectionVersion: 0,
+  /** Protected data of a connection; `focus` names a rule to point out ("shop.customers.email"). */
+  protectionDialog: null as null | { connectionId: string; focus?: string[] },
+  /** Rules about to be added or changed: shows what they do to reports first. */
+  protectDialog: null as null | { connectionId: string; changes: ProtectionChange[] },
   createTableDialog: null as null | { connectionId: string; database: string },
   createAzureDialog: null as null | { connectionId: string; kind: AzureKind },
   /** A message for the assistant, sent by a button somewhere in the app ("Explain", "Fix with AI"). */
@@ -171,9 +179,23 @@ export function errorText(error: unknown) {
 export async function loadConnections() {
   state.connections = await api.connections();
   state.connectionsLoaded = true;
+  void loadProtection();
   // Tabs of connections that are gone are closed.
   state.tabs = state.tabs.filter((t) => isProjectTab(t) || state.connections.some((c) => c.id === t.connectionId));
   if (state.activeTabId && !state.tabs.some((t) => t.id === state.activeTabId)) state.activeTabId = state.tabs[0]?.id ?? null;
+}
+
+/** Loads the rules of every connection that has some, for the marks in the tree and the tables. */
+export async function loadProtection() {
+  const wanted = state.connections.filter((c) => c.protectedCount || c.suggestedCount);
+  for (const id of Object.keys(state.protection)) if (!wanted.some((c) => c.id === id)) delete state.protection[id];
+  await Promise.all(
+    wanted.map(async (c) => {
+      // Without the marks the app still works; the rules count on the server either way.
+      const rules = await api.protection.get(c.id).catch(() => null);
+      if (rules) state.protection[c.id] = rules;
+    }),
+  );
 }
 
 export function isProjectTab(tab: Tab) {

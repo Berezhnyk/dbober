@@ -11,7 +11,7 @@ import { azureCliToken, type CliToken } from "./azure-cli.ts";
 import { createAzureLister, eachLimited, type AzureLister } from "./delta-azure.ts";
 import { DUCKDB_VERSION, duckPlatform, fetchExtensions, haveExtensions } from "./duckdb-extensions.ts";
 import { log } from "./log.ts";
-import { DbError, toJsonValue } from "./mysql.ts";
+import { DbError, toJsonValue, type QueryGuard } from "./mysql.ts";
 import { firstKeyword, splitStatements, stripComments } from "./sql.ts";
 import type { Store } from "./store.ts";
 import type {
@@ -612,7 +612,7 @@ export class DeltaService {
   // Queries ---------------------------------------------------------------------------
 
   /** `database` picks the schema that unqualified table names resolve in. */
-  async run(id: string, script: string, options: { maxRows: number; timeoutMs?: number; runId?: string; database?: string | null }): Promise<QueryResult> {
+  async run(id: string, script: string, options: { maxRows: number; timeoutMs?: number; runId?: string; database?: string | null; guard?: QueryGuard }): Promise<QueryResult> {
     const statements = splitStatements(script);
     if (statements.length === 0) throw new DbError("Nothing to run", { code: "empty" });
     const conn = this.connection(id);
@@ -624,14 +624,17 @@ export class DeltaService {
       const timer = options.timeoutMs ? setTimeout(() => this.stop(run), options.timeoutMs) : undefined;
       const results: ResultSet[] = [];
       try {
-        await this.readyFor(lake, script, options.database);
+        // The safe versions of protected tables name the real ones, with their schema.
+        await this.readyFor(lake, [script, ...(options.guard?.setup ?? [])].join("\n"), options.database);
         if (run.stopped) throw new DbError("The query was stopped.", { code: "interrupted" });
         if (options.database) {
           if (![...lake.tables.values()].some((t) => t.schema === options.database)) throw new DbError(`There is no schema "${options.database}" in this lake.`, { code: "not_found" });
           await c.run(`USE ${ident(options.database)}`);
         }
+        for (const sql of options.guard?.setup ?? []) await c.run(sql);
         for (const statement of statements) {
           try {
+            if (options.guard?.checkTree) options.guard.checkTree(await parseTree(c, statement.sql), [...lake.tables.values()]);
             results.push(await runRead(c, statement.sql, options.maxRows, conn.name));
           } catch (error) {
             const e = toDeltaError(error);
@@ -972,6 +975,16 @@ function toDeltaError(error: unknown): DbError {
   }
   const [, kind] = /^([A-Za-z ]+ Error):/.exec(message) ?? [];
   return new DbError(message.replace(/\n+LINE \d+:[\s\S]*$/, "").trim(), { code: kind?.toLowerCase().replaceAll(" ", "_"), cause: error });
+}
+
+/** DuckDB's own parse of a query. It has one for SELECT, DESCRIBE, SHOW and SUMMARIZE; EXPLAIN is parsed without its first word. */
+async function parseTree(c: DuckDBConnection, sql: string): Promise<unknown> {
+  // Not stripComments(): what is checked has to be what runs.
+  const text = sql.replace(/^\s*EXPLAIN(\s+ANALY[SZ]E)?\b/i, "").replace(/;\s*$/, "");
+  const [[json] = []] = (await c.runAndReadAll(`SELECT json_serialize_sql(${literal(text)})`)).getRowsJson();
+  const tree = JSON.parse(String(json)) as { error?: boolean; error_message?: string };
+  if (tree.error) throw new DbError(`This lake has protected data, and the query can't be checked against it${tree.error_message ? `: ${tree.error_message}` : ""}. Write it as one SELECT.`, { code: "protected", status: 403 });
+  return tree;
 }
 
 async function runRead(c: DuckDBConnection, sql: string, maxRows: number, connectionName: string): Promise<ResultSet> {

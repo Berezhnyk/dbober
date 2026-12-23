@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { api, type ModelVersionSummary, type Report } from "../lib/api.ts";
+import { api, type BlockedReport, type ModelVersionSummary, type Report } from "../lib/api.ts";
 import type { IconName } from "../lib/icons.ts";
 import { insightsStore } from "../lib/insights.ts";
 import { connectionById, duplicateProject, errorText, loadProjects, openProjectTab, openReportTab, projectById, state, toast, type ProjectSection, type Tab } from "../lib/state.ts";
+import { blockedById, blockedText } from "../lib/protection.ts";
 import Icon from "./Icon.vue";
 import KnowledgeView from "./KnowledgeView.vue";
 import ModelEditor from "./ModelEditor.vue";
@@ -16,6 +17,8 @@ const project = computed(() => projectById(props.tab.projectId));
 const section = computed<ProjectSection>(() => props.tab.section ?? "overview");
 const reports = ref<Report[]>([]);
 const versions = ref<ModelVersionSummary[]>([]);
+/** Reports with widgets that protected data keeps from loading, by report id. */
+const blocked = ref<Record<string, BlockedReport>>({});
 
 const SECTIONS: { value: ProjectSection; label: string; icon: IconName }[] = [
   { value: "overview", label: "Overview", icon: "project" },
@@ -29,12 +32,13 @@ async function loadExtra() {
   if (!project.value) return;
   try {
     [reports.value, versions.value] = await Promise.all([api.projects.reports(project.value.id), api.projects.modelVersions(project.value.id)]);
+    blocked.value = await blockedById(project.value.id);
   } catch (e) {
     toast(errorText(e), "danger");
   }
 }
 watch(
-  () => [project.value?.id, project.value?.updatedAt, project.value?.reportCount, section.value],
+  () => [project.value?.id, project.value?.updatedAt, project.value?.reportCount, section.value, state.protectionVersion],
   () => void loadExtra(),
   { immediate: true },
 );
@@ -192,6 +196,7 @@ function ask(question: string) {
             <button v-for="r in reports" :key="r.id" class="report-card" type="button" @click="openReportTab(r.id, r.projectId, r.spec.title)">
               <span class="report-card__icon"><Icon name="chart" :size="16" /></span>
               <strong class="report-card__title">{{ r.spec.title }}</strong>
+              <span v-if="blocked[r.id]" class="report-card__blocked"><Icon name="lock" :size="12" /> {{ blockedText(blocked[r.id]!) }}</span>
               <span v-if="r.spec.description" class="report-card__desc muted">{{ r.spec.description }}</span>
               <span class="report-card__meta faint">{{ widgetSummary(r) }}</span>
               <span class="report-card__meta faint">v{{ r.version }} · {{ when(r.updatedAt) }}{{ r.sessionId ? " · from a conversation" : "" }}</span>
@@ -314,6 +319,17 @@ function ask(question: string) {
 .ask:hover {
   border-color: var(--color-accent);
   background: var(--color-accent-soft);
+}
+.report-card__blocked {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--color-warning);
+  font-size: var(--text-sm);
+}
+.report-card__blocked :deep(svg) {
+  flex: none;
+  align-self: center;
 }
 .reports__head {
   display: flex;

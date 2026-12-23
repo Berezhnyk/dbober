@@ -4,6 +4,7 @@ import "@klymbak/vue/style.css";
 import { computed, watch } from "vue";
 import type { AzureKind } from "../lib/api.ts";
 import { activeTab, connectionById, isDark, openAzureTab, openQueryTab, openRelationsTab, refreshSchema, state } from "../lib/state.ts";
+import { openProtection, refreshAfterRun } from "../lib/protection.ts";
 import AgentQueries from "./AgentQueries.vue";
 import AiDataNotice from "./AiDataNotice.vue";
 import Icon from "./Icon.vue";
@@ -63,11 +64,14 @@ watch(
   },
 );
 
+refreshAfterRun(store);
+
 function onAction(action: UiAction) {
   const p = (action.payload ?? {}) as { connectionId?: string; database?: string | null; sql?: string; title?: string; kind?: AzureKind; name?: string };
   if (!p.connectionId || !connectionById(p.connectionId)) return;
   if (action.event === "open-in-editor") openQueryTab(p.connectionId, p.database ?? null, p.sql ?? "", p.title);
   else if (action.event === "open-relations" && p.database) openRelationsTab(p.connectionId, p.database);
+  else if (action.event === "open-protection") openProtection(p.connectionId);
   else if (action.event === "refresh-schema") void refreshSchema(p.connectionId, p.database);
   else if (action.event === "open-azure" && p.kind && p.name) {
     openAzureTab(p.connectionId, p.kind, p.name);

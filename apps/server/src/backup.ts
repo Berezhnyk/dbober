@@ -17,6 +17,7 @@ export const BACKUP_VERSION = 1;
 /** In dependency order: parents first. */
 export const BACKUP_TABLES = [
   "connections",
+  "protection_rules",
   "saved_queries",
   "projects",
   "project_connections",
@@ -95,7 +96,13 @@ export function createBackup(store: Store, options: { passphrase?: string; app: 
       table === "connections"
         ? rows.map((r) => {
             const has = typeof r.password === "string" && r.password.length > 0;
-            return { ...r, password: key && has ? seal(key, store.openSecret(r.password as string)) : null, has_secret: has };
+            const agent = typeof r.agent_password === "string" && r.agent_password.length > 0;
+            return {
+              ...r,
+              password: key && has ? seal(key, store.openSecret(r.password as string)) : null,
+              has_secret: has,
+              agent_password: key && agent ? seal(key, store.openSecret(r.agent_password as string)) : null,
+            };
           })
         : rows;
   }
@@ -139,6 +146,8 @@ export function restoreBackup(store: Store, backup: unknown, passphrase = "", op
           const sealed = row.password;
           row.password = null;
           if (typeof sealed === "string" && sealed && key) row.password = store.sealSecret(open(key, sealed));
+          const agent = row.agent_password;
+          row.agent_password = typeof agent === "string" && agent && key ? store.sealSecret(open(key, agent)) : null;
           // A connection that had a secret at export time but arrives without one.
           missingSecret = !row.password && Boolean(raw.has_secret ?? sealed);
         }

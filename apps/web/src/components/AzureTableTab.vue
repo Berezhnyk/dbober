@@ -4,6 +4,7 @@ import { api, type AzureEntity, type EdmType, type EntitiesPage, type EntityChan
 import { toCsv } from "../lib/export.ts";
 import { learnProperties, parseFilter, type FilterProblem, type FilterProperty } from "../lib/odata.ts";
 import { askAi, connectionById, errorText, schemaVersion, saveFile, toast, type Tab } from "../lib/state.ts";
+import { columnLevels, protectField, target } from "../lib/protection.ts";
 import AzurePane from "./AzurePane.vue";
 import DataGrid from "./DataGrid.vue";
 import AzureFilterHistory from "./AzureFilterHistory.vue";
@@ -280,6 +281,9 @@ function ask() {
           :key-columns="['PartitionKey', 'RowKey']"
           :sort="sort"
           sortable
+          :protection="columnLevels(tab.connectionId, '', table, fields.map((f) => f.name))"
+          protectable
+          @protect="protectField(tab.connectionId, target('field', '', table, $event.name), $event.type)"
           @sort="onSort"
           @select="selected = $event"
           @cursor="
